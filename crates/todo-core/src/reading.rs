@@ -2767,11 +2767,20 @@ fn extract(page: &FetchedPage, requested_url: &str) -> Result<Extracted> {
     let article = readabilityrs::Readability::new(&html, Some(base_url), Some(options))
         .ok()
         .and_then(|parser| parser.parse());
-    let fallback = wechat_content_fallback(&html);
+    // 微信正文有两种载体：旧版是 DOM 里的 #js_content 容器；新版整页由脚本
+    // 渲染，正文藏在 window.cgiDataNew.content_noencode 的 JS 字符串里（页面
+    // 上没有 js_content 容器）。依次尝试，都拿不到才退回 readability。
+    // JS 字面量兜底只在微信页面上启用，普通站点不碰。
+    let wechat = is_wechat_article(requested_url) || is_wechat_article(&page.final_url);
+    let js_blob = if wechat {
+        wechat_js_blob_fallback(&html)
+    } else {
+        None
+    };
+    let fallback = wechat_content_fallback(&html).or(js_blob);
     // 微信正文容器是固定的 #js_content，直接取容器：readability 的候选评分
     // 在微信这种 section 重嵌套 + 图多的排版上会选错根节点（丢整块图片、
     // 或选到作者卡片区）。fallback 缺失时（视频/图片消息页）退回原链路。
-    let wechat = is_wechat_article(requested_url) || is_wechat_article(&page.final_url);
     let used_fallback = wechat && fallback.is_some();
     let raw_content = if used_fallback {
         fallback.clone()
@@ -2829,12 +2838,17 @@ fn extract(page: &FetchedPage, requested_url: &str) -> Result<Extracted> {
     };
     let mut byline = byline;
     if used_fallback {
-        // 页面变量里是准确的作者（var author）与公众号名（var nickname）。
+        // 页面变量里是准确的作者（var author）与公众号名（var nickname）；
+        // 新版页面改写在 window.cgiDataNew 对象里，两条路都认。
         // 旧逻辑把 byline（作者名）当成了 site_name，公众号名整个丢失。
-        if let Some(author) = wechat_page_var(&html, "author") {
+        if let Some(author) =
+            wechat_page_var(&html, "author").or_else(|| wechat_cgi_var(&html, "author"))
+        {
             byline = Some(author);
         }
-        if let Some(nickname) = wechat_nickname(&html) {
+        if let Some(nickname) =
+            wechat_nickname(&html).or_else(|| wechat_cgi_var(&html, "nick_name"))
+        {
             site_name = nickname;
         }
     }
@@ -2844,6 +2858,7 @@ fn extract(page: &FetchedPage, requested_url: &str) -> Result<Extracted> {
         .map(|title| title.trim().to_string())
         .filter(|title| !title.is_empty())
         .or_else(|| meta_content(&html, "og:title"))
+        .or_else(|| wechat_js_title(&html))
         .or_else(|| html_title(&html))
         .unwrap_or_else(|| host.clone());
     let excerpt = article
@@ -2919,6 +2934,119 @@ fn wechat_content_fallback(html: &str) -> Option<String> {
         return (html_to_text(body).chars().count() >= 20).then(|| body.to_string());
     }
     None
+}
+
+/// 新版微信正文页没有 `#js_content` DOM 容器：正文以 `\x3c` 转义的 HTML 放在
+/// `window.cgiDataNew.content_noencode` 的 JS 字符串字面量里，由页面脚本注入
+/// 渲染。解出该字面量、反转义并做一遍与 DOM 链路相同的懒加载补丁，返回正文
+/// HTML；不是这种形态的页面返回 None（由 extract 的调用方决定是否采用）。
+fn wechat_js_blob_fallback(html: &str) -> Option<String> {
+    let Ok(pattern) = Regex::new(r#"content_noencode\s*:\s*'((?:[^'\\]|\\.)*)'"#) else {
+        return None;
+    };
+    let captures = pattern.captures(html)?;
+    let literal = captures.get(1)?.as_str();
+    let decoded = js_unescape(literal);
+    // 字面量里的换行是作者的段落分隔，HTML 里会塌成空格，转 <br> 保住结构。
+    let with_breaks = decoded.replace('\n', "<br>");
+    let prepared = prepare_html(&with_breaks);
+    (html_to_text(&prepared).chars().count() >= 20).then_some(prepared)
+}
+
+/// 反转义微信 JS 字符串字面量里的转义（`\x3c` / `\n` / `\\` / `\'` 等）。
+fn js_unescape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some(marker @ ('x' | 'X')) => {
+                let hex: String = chars.by_ref().take(2).collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(decoded) => out.push(decoded),
+                    // 非法/不完整转义原样回写，不丢字符。
+                    None => {
+                        out.push('\\');
+                        out.push(marker);
+                        out.push_str(&hex);
+                    }
+                }
+            }
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(decoded) => out.push(decoded),
+                    None => {
+                        out.push('\\');
+                        out.push('u');
+                        out.push_str(&hex);
+                    }
+                }
+            }
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// `window.cgiDataNew = {...}` 对象区域：新版微信页的作者/公众号/正文都写在
+/// 这个对象里。截取对象起点之后的一个上限窗口，避免全页扫描误配别的脚本。
+fn wechat_cgi_data_region(html: &str) -> Option<&str> {
+    let start = html.find("cgiDataNew")?;
+    let rest = &html[start..];
+    Some(&rest[..rest.len().min(64_000)])
+}
+
+/// 从 `window.cgiDataNew` 对象里取字段（`author: '...'` / `nick_name: '...'`）。
+fn wechat_cgi_var(html: &str, name: &str) -> Option<String> {
+    let region = wechat_cgi_data_region(html)?;
+    Regex::new(&format!(r#"\b{name}\s*:\s*'([^']*)'"#))
+        .ok()?
+        .captures(region)
+        .and_then(|captures| captures.get(1))
+        .map(|matched| decode_entities(matched.as_str()))
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// 发布时间：旧版页面是 `var createTime = '...'`，新版写 `window.ct = '<unix 秒>'`。
+/// 统一返回 `YYYY-MM-DD HH:MM`（微信时间按北京时间展示）。
+fn wechat_publish_time(html: &str) -> Option<String> {
+    if let Some(value) = wechat_page_var(html, "createTime") {
+        return Some(value);
+    }
+    let Ok(pattern) = Regex::new(r#"window\.ct\s*=\s*'(\d{9,13})'"#) else {
+        return None;
+    };
+    let captures = pattern.captures(html)?;
+    let seconds: i64 = captures.get(1)?.as_str().parse().ok()?;
+    let datetime = chrono::DateTime::from_timestamp(seconds, 0)?;
+    // 东八区固定偏移：微信展示的时间是北京时间，不随运行环境时区漂移。
+    let beijing = chrono::FixedOffset::east_opt(8 * 3600).expect("fixed offset");
+    Some(
+        datetime
+            .with_timezone(&beijing)
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+    )
+}
+
+/// 新版页面的标题在 `window.msg_title = window.title = '...'`，og:title 缺失时兜底。
+fn wechat_js_title(html: &str) -> Option<String> {
+    Regex::new(r#"window\.msg_title\s*=\s*(?:window\.title\s*=\s*)?'([^']*)'"#)
+        .ok()?
+        .captures(html)
+        .and_then(|captures| captures.get(1))
+        .map(|matched| decode_entities(matched.as_str()))
+        .filter(|value| !value.trim().is_empty())
 }
 
 /// 公众号资料卡：正文中内嵌的 `<mp-common-profile>` 组件由 JS 渲染，抓取时
@@ -3007,9 +3135,9 @@ fn wechat_nickname(html: &str) -> Option<String> {
 /// 作者头：原版文章顶部的一行——原创标记、作者、公众号、发布时间。阅读数与
 /// 地区由 JS 实时取，静态页没有，不显示。数据全无时返回 None。
 fn wechat_article_header(html: &str) -> Option<String> {
-    let nickname = wechat_nickname(html);
-    let author = wechat_page_var(html, "author");
-    let create_time = wechat_page_var(html, "createTime");
+    let nickname = wechat_nickname(html).or_else(|| wechat_cgi_var(html, "nick_name"));
+    let author = wechat_page_var(html, "author").or_else(|| wechat_cgi_var(html, "author"));
+    let create_time = wechat_publish_time(html);
     let is_original = Regex::new(r#"copyright_stat[^0-9]*'(\d)'"#)
         .ok()?
         .captures(html)
@@ -4395,6 +4523,82 @@ copyright_stat: '0' * 1,</script>"#;
         // 图片进不了 readability 时字数仍按容器全文统计。
         assert!(extracted.word_count > 0);
         assert_eq!(extracted.markdown, None);
+    }
+
+    #[test]
+    fn wechat_js_blob_body_is_extracted_without_js_content_container() {
+        // 新版微信正文页：没有 #js_content 容器，正文是
+        // window.cgiDataNew.content_noencode 里 \x3c 转义的 HTML 字符串。
+        let html = r#"<html><head><meta property="og:title" content="VictoriaMetrics 要推出自己的Grafana 了？"><script>window.cgiDataNew = { author: '白明的赞赏账户', nick_name: 'TonyBai', copyright_stat: '0' * 1, content_noencode: '在\x3ca href=\x22https://mp.weixin.qq.com/s/a\x22\x3e可观测性\x3c/a\x3e领域，时序数据库一直以高性能、低资源消耗而闻名，正文长度足够通过提取阈值。\n最近，团队推出了全新的可视化工具，正在启动 Alpha 测试。' }; window.ct = '1795773600' || ''; window.msg_title = window.title = 'VictoriaMetrics 要推出自己的Grafana 了？' || '';</script></head><body></body></html>"#;
+        let page = FetchedPage {
+            html: html.into(),
+            final_url: "https://mp.weixin.qq.com/s/test".into(),
+        };
+        let extracted = extract(&page, &page.final_url).unwrap();
+        assert!(extracted.content_html.contains("可观测性"));
+        assert!(extracted.content_html.contains("时序数据库"));
+        // 链接与换行（转 <br>）都保住。
+        assert!(extracted
+            .content_html
+            .contains(r#"<a href="https://mp.weixin.qq.com/s/a""#));
+        assert!(extracted.content_html.contains("<br>"));
+        // 作者/公众号/发布时间走 window.cgiDataNew 与 window.ct。
+        assert_eq!(extracted.byline.as_deref(), Some("白明的赞赏账户"));
+        assert_eq!(extracted.site_name, "TonyBai");
+        assert!(extracted.content_html.contains("2026-11-27 18:00"));
+        // copyright_stat=0 不出原创标记。
+        assert!(!extracted.content_html.contains("原创"));
+        assert_eq!(extracted.title, "VictoriaMetrics 要推出自己的Grafana 了？");
+        // 走 fallback 链路时 markdown 由 readability 自选节点产出，与正文不对应。
+        assert_eq!(extracted.markdown, None);
+    }
+
+    #[test]
+    fn wechat_js_blob_helpers_unescape_and_gate() {
+        assert_eq!(js_unescape(r"\x3ca\x3e"), "<a>");
+        assert_eq!(js_unescape(r"a\nb\tc"), "a\nb\tc");
+        // 非法转义原样保留，不丢字符。
+        assert_eq!(js_unescape(r"\xZZ"), r"\xZZ");
+        // 有字面量时能解出正文。
+        let with_blob = r#"<script>window.cgiDataNew = { content_noencode: '正文第一段，长度足够通过阈值。\n正文第二段。' };</script>"#;
+        let body = wechat_js_blob_fallback(with_blob).unwrap();
+        assert!(body.contains("正文第一段"));
+        assert!(body.contains("<br>"));
+        // 没有字面量的页面返回 None。
+        assert!(wechat_js_blob_fallback("<p>普通页面</p>").is_none());
+    }
+
+    #[test]
+    fn wechat_js_blob_does_not_leak_into_non_wechat_pages() {
+        // 普通站点即使页面里出现同款字面量，也不走微信兜底，正文仍由 readability 产出。
+        let paragraph = "普通站点的正文内容，长度足够通过可读性阈值，能够被正确提取出来。";
+        let article: String = (0..10).map(|_| format!("<p>{paragraph}</p>")).collect();
+        let html = format!(
+            r#"<html><head><title>普通站点</title></head><body><article>{article}</article><script>window.cgiDataNew = {{ content_noencode: '不应该被采用的微信样式正文，同样足够长以通过阈值检查。' }};</script></body></html>"#
+        );
+        let page = FetchedPage {
+            html,
+            final_url: "https://example.com/a".into(),
+        };
+        let extracted = extract(&page, &page.final_url).unwrap();
+        assert!(extracted.content_html.contains("普通站点的正文内容"));
+        assert!(!extracted.content_html.contains("不应该被采用"));
+    }
+
+    #[test]
+    fn wechat_publish_time_prefers_create_time_then_unix_ct() {
+        let with_ct = r#"<script>window.ct = '1795773600' || '';</script>"#;
+        assert_eq!(
+            wechat_publish_time(with_ct).as_deref(),
+            Some("2026-11-27 18:00")
+        );
+        // 旧版 var createTime 优先于 window.ct。
+        let with_var = r#"<script>var createTime = '2026-11-12 09:09';</script>"#;
+        assert_eq!(
+            wechat_publish_time(with_var).as_deref(),
+            Some("2026-11-12 09:09")
+        );
+        assert!(wechat_publish_time("<p>无</p>").is_none());
     }
 
     #[test]
