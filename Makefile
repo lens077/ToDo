@@ -135,7 +135,7 @@ build-win-x64: ## Windows x64
 	$(BUILD_TARGET) win-x64
 build-linux-x64: ## Linux x64 (deb, rpm)
 	$(BUILD_TARGET) linux-x64
-build-android: ## Android arm64-v8a（包装脚本强制 aarch64）
+build-android: ## Android arm64-v8a（构建 + 自动签名，产物落 dist/）
 	$(ANDROID_BUILD)
 
 # Landing site ---------------------------------------------------------------
