@@ -24,7 +24,7 @@
 ### 2.2 解析能力（全部可复用，Reading Context 不动它们）
 
 - X：`x_status_id`(583)、`fetch_x_tweet`(610)（fxtwitter → syndication 兜底）、X Articles 渲染 `fx_article_html`(835)、quoted tweets blockquote。
-- 微信：`is_wechat_error_shell`(1303)、`wechat_content_fallback`(1308)、`data-src` 懒加载补丁、`mmbiz.qpic.cn` 图片本地化。
+- 微信：`is_wechat_error_shell`、`wechat_content_fallback`（DOM `#js_content` 容器）、`wechat_js_blob_fallback`（新版页面无容器时，解 `window.cgiDataNew.content_noencode` 的 JS 字符串字面量）、`data-src` 懒加载补丁、`mmbiz.qpic.cn` 图片本地化。
 - 普通网页：`fetch_page`(542)、`extract`(1212, readabilityrs)、`sanitize_html`(1365, ammonia)。
 
 ### 2.3 Tauri 层与前端
