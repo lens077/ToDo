@@ -1,7 +1,7 @@
 // node --test 直接跑 TS（Node 26 内置类型剥离），只测纯文本切分这一层。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitLinks, trimUrlTrailing } from './links.ts';
+import { isWechatArticleHref, splitLinks, trimUrlTrailing, wechatArticleHrefUrl } from './links.ts';
 
 test('普通文本不产生链接', () => {
   assert.deepEqual(splitLinks('今天没有链接。'), [{ text: '今天没有链接。' }]);
@@ -39,4 +39,29 @@ test('一段文本里多个链接', () => {
 
 test('非 http 前缀不识别', () => {
   assert.deepEqual(splitLinks('ftp://x.com/a'), [{ text: 'ftp://x.com/a' }]);
+});
+
+test('微信文章内链识别：短链、长链与公众号主页之外不算', () => {
+  assert.ok(isWechatArticleHref('https://mp.weixin.qq.com/s/tVBSHQExFKvS3QDoM5kCSw'));
+  assert.ok(
+    isWechatArticleHref(
+      'https://mp.weixin.qq.com/s?__biz=MzIyNzM0MDk0Mg==&mid=2247500624&idx=1&sn=9a4edc69&scene=21#wechat_redirect',
+    ),
+  );
+  // mp 域名下的非文章路径、别的站点、相对的非文章路径都不算。
+  assert.ok(!isWechatArticleHref('https://mp.weixin.qq.com/mp/getappmsgext'));
+  assert.ok(!isWechatArticleHref('https://example.com/s/abc'));
+  assert.ok(!isWechatArticleHref('/static/app.js'));
+  assert.ok(!isWechatArticleHref(''));
+});
+
+test('相对内链补上微信域名，绝对链接原样返回', () => {
+  assert.equal(
+    wechatArticleHrefUrl('/s?__biz=MzIyNzM0MDk0Mg==&mid=1'),
+    'https://mp.weixin.qq.com/s?__biz=MzIyNzM0MDk0Mg==&mid=1',
+  );
+  assert.equal(
+    wechatArticleHrefUrl('https://mp.weixin.qq.com/s/abc'),
+    'https://mp.weixin.qq.com/s/abc',
+  );
 });

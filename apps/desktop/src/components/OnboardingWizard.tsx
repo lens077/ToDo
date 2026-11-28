@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isAndroidRuntime } from '../lib/platform';
 import { Icon } from './Icon';
 
 /**
@@ -120,6 +121,9 @@ export function OnboardingWizard({ projectPath, onChooseProject, onOpenScan, onC
               ) : (
                 <>
                   <p>还没有打开项目。选择一个仓库目录，桌面端会递归查找里面已有的任务文件，保留每项任务的来源。</p>
+                  {isAndroidRuntime() && (
+                    <p>Android：所选目录会复制为应用内副本，编辑不回写手机原目录。</p>
+                  )}
                   <p>目录里还没有 TODO.md 时不会静默创建：可以在空状态里显式创建，或先在仓库中运行 <code>todo init</code>。</p>
                 </>
               )

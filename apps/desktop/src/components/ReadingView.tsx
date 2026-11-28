@@ -19,6 +19,7 @@ import { Icon } from './Icon';
 import { ReaderContextMenu } from './ReaderContextMenu';
 import { useArticleExport, openExportedFile, openExportedDir, DIR_MISSING_MESSAGE, type ExportNotice } from '../hooks/useArticleExport';
 import { listExportRecords, clearExportRecord, type ReadingExportRecord } from '../lib/readingExportRecords';
+import { isAndroidRuntime } from '../lib/platform';
 import { useAppSettings } from '../lib/appSettings';
 import {
   markClipboardHandled,
@@ -27,20 +28,17 @@ import {
 } from '../lib/clipboardLinks';
 import {
   cancelSync,
-  clearSyncConfig,
   formatSyncProgress,
   formatSyncReport,
   isTauriRuntime,
   linkLabel,
   onSyncEvents,
   readSyncConfig,
-  startSyncWatcher,
-  stopSyncWatcher,
-  writeSyncConfig,
   type LinkStatus,
   type SyncProgress,
   type SyncReport,
 } from '../lib/readingSync';
+import { authBridge } from '../lib/auth';
 
 interface ReadingViewProps {
   model: ReadingModel;
@@ -160,17 +158,33 @@ function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRe
             <span className="reading-chip reading-chip--saved" title={savedDir.dir}>
               <Icon name="folder" />已保存
             </span>
-            <button
-              type="button"
-              className="text-action"
-              onClick={() => onOpenSavedDir(savedDir)}
-              title={`打开目录：${savedDir.dir}`}
-            >
-              <Icon name="folder" /> 打开目录
-            </button>
+            {/* Android 的导出落在 MediaStore/SAF 里，没有可按路径打开的目录。 */}
+            {!isAndroidRuntime() && (
+              <button
+                type="button"
+                className="text-action"
+                onClick={() => onOpenSavedDir(savedDir)}
+                title={`打开目录：${savedDir.dir}`}
+              >
+                <Icon name="folder" /> 打开目录
+              </button>
+            )}
           </div>
         )}
         <div className="reading-card__tools">
+          {/* 触屏没有右键：Android 上给每张卡一个显式「另存为」入口。 */}
+          {isAndroidRuntime() && (
+            <button
+              type="button"
+              className="icon-action"
+              disabled={busy}
+              data-tip="另存为：保存到下载目录或你选择的其他目录"
+              aria-label={`另存为：${article.title}`}
+              onClick={(event) => onExportMenu(article.id, { x: event.clientX, y: event.clientY })}
+            >
+              <Icon name="save" />
+            </button>
+          )}
           <button
             type="button"
             className="icon-action"
@@ -769,12 +783,12 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
                   <Icon name="external" /> 打开
                 </button>
               )}
-              {exportNotice.dir && (
+              {!exportNotice.mobile && exportNotice.dir && (
                 <button type="button" onClick={() => void openExportedDir(exportNotice, reportExportNotice)}>
                   <Icon name="folder" /> 打开目录
                 </button>
               )}
-              {exportNotice.dir && (
+              {!exportNotice.mobile && exportNotice.dir && (
                 <button type="button" onClick={() => void copyExportPath(exportNotice.dir ?? '')}>
                   {copiedPath ? <Icon name="check" /> : <Icon name="copy" />} {copiedPath ? '已复制' : '复制路径'}
                 </button>
@@ -860,29 +874,28 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   return invoke<T>(command, args);
 }
 
-/// 与 todo-sync 服务器（todo-sync.apikv.com）对账。配置存 localStorage，
-/// 与网页端 sync-web 的键一致，方便同一份 token 两处复用。
-///
-/// 有配置时自动运行：Rust 侧保持 `/stream` 长连接，连上先补推离线期间攒下的
-/// 条目，之后每次服务器变更自动对账；断线退避重试。这里只负责显示状态和
-/// 手动触发一次。A′ 定稿后头部用状态芯片形态（inHeader）：teal 圆点 +
-/// 状态文案，点击展开同一套配置面板。
+/// 与 todo-sync 服务器（todo-sync.apikv.com）对账。同步绑定账号（2026-11-28
+/// 拍板）：登录后授权服务随激活/刷新响应下发同步凭据，App 启动即交给 Rust
+/// 常驻线程——它保持 `/stream` 长连接，连上先补推离线期间攒下的条目，之后
+/// 每次服务器变更自动对账；断线退避重试。手工 token 配置已删除；未登录或
+/// 服务端未配置时这里只展示状态与「立即对账」（凭据可用的前提下）。
+/// 头部用状态芯片形态（inHeader）：teal 圆点 + 状态文案。
 function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boolean; onSynced: () => void; inHeader?: boolean }) {
   const [open, setOpen] = React.useState(false);
-  const stored = React.useMemo(() => readSyncConfig(), []);
-  const [base, setBase] = React.useState(stored?.base ?? 'https://todo-sync.apikv.com');
-  const [token, setToken] = React.useState(stored?.token ?? '');
   const [busy, setBusy] = React.useState(false);
   const [progress, setProgress] = React.useState<SyncProgress | null>(null);
   const [report, setReport] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [link, setLink] = React.useState<LinkStatus>({ state: 'idle', retry_in: 0, error: null });
+  const [signedIn, setSignedIn] = React.useState<boolean | null>(null);
   const onSyncedRef = React.useRef(onSynced);
   onSyncedRef.current = onSynced;
 
   React.useEffect(() => {
     if (!isTauriRuntime()) return;
     let stop: (() => void) | undefined;
+    void authBridge.status().then((status) => setSignedIn(status.signed_in)).catch(() => setSignedIn(null));
+    const unlistenAuth = authBridge.subscribe((status) => setSignedIn(status.signed_in));
     void onSyncEvents({
       onLink: (status) => {
         setLink(status);
@@ -910,43 +923,34 @@ function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boole
     }).then((unlisten) => {
       stop = unlisten;
     });
-    return () => stop?.();
-  }, []);
-
-  // 已有配置时恢复自动同步（App 启动时也会启动，这里是兜底）。
-  React.useEffect(() => {
-    const config = readSyncConfig();
-    if (!config) return;
-    void startSyncWatcher(config).catch((cause) => setError(String(cause)));
+    return () => {
+      stop?.();
+      void unlistenAuth.then((off) => off());
+    };
   }, []);
 
   if (!isTauriRuntime()) return null;
 
   const run = async () => {
-    if (busy || !base.trim() || !token.trim()) return;
+    if (busy) return;
     setBusy(true);
     setError(null);
-    const config = { base: base.trim(), token: token.trim() };
+    // 凭据账号级优先，旧的 localStorage 配置只读兜底（手工入口已删）。
+    const config = (await authBridge.syncCredentials().catch(() => null)) ?? readSyncConfig();
+    if (!config) {
+      setBusy(false);
+      setError('还没有同步凭据：登录后自动同步，或等服务端配置下发');
+      return;
+    }
     try {
-      const result = await call<SyncReport>('reading_sync_now', config);
-      writeSyncConfig(config);
+      const result = await call<SyncReport>('reading_sync_now', { base: config.base, token: config.token });
       setReport(formatSyncReport(result));
       onSynced();
-      // 新配置（可能是刚换的 token）立刻接管常驻连接。
-      await startSyncWatcher(config).catch(() => {});
     } catch (cause) {
       setError(String(cause));
     } finally {
       setBusy(false);
     }
-  };
-
-  const disconnect = async () => {
-    clearSyncConfig();
-    await stopSyncWatcher().catch(() => {});
-    setLink({ state: 'idle', retry_in: 0, error: null });
-    setReport(null);
-    setError(null);
   };
 
   const headerChip = () => {
@@ -970,7 +974,7 @@ function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boole
         type="button"
         className={inHeader ? 'inbox-sync' : 'reading-add__browser'}
         disabled={disabled || busy}
-        title={link.state === 'idle' ? '与 todo-sync 服务器双向对账' : linkLabel(link)}
+        title={link.state === 'idle' ? '与 todo-sync 服务器双向对账（绑定账号，登录即自动同步）' : linkLabel(link)}
         onClick={() => setOpen((current) => !current)}
       >
         {chip && <i className="inbox-sync__dot" data-state={chip.state} aria-hidden="true" />}
@@ -978,26 +982,18 @@ function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boole
       </button>
       {open && (
         <span className="reading-sync__panel">
-          <label>
-            服务器
-            <input value={base} onChange={(event) => setBase(event.target.value)} placeholder="https://todo-sync.apikv.com" />
-          </label>
-          <label>
-            Token
-            <input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="todo-sync-token 的值" />
-          </label>
+          <span className="reading-sync__hint">
+            {signedIn === false
+              ? '未登录：登录后自动同步文章列表，无需配置 token'
+              : '同步已绑定账号：登录后自动对账，无需配置 token'}
+          </span>
           <span className="reading-sync__actions">
-            <button type="button" disabled={busy || !base.trim() || !token.trim()} onClick={() => void run()}>
+            <button type="button" disabled={busy} onClick={() => void run()}>
               立即对账
             </button>
             {busy && (
               <button type="button" className="text-action" onClick={() => void cancelSync()}>
                 取消
-              </button>
-            )}
-            {link.state !== 'idle' && (
-              <button type="button" className="text-action" onClick={() => void disconnect()}>
-                断开自动同步
               </button>
             )}
           </span>

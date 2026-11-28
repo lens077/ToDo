@@ -7,14 +7,15 @@
 //! `todo-sync.apikv.com`、公众号原文等公网站点足够，且不依赖 JVM。
 pub fn http_client_builder() -> reqwest::blocking::ClientBuilder {
     #[cfg(target_os = "android")]
-    {
+    let builder = {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        return reqwest::blocking::Client::builder().use_preconfigured_tls(config);
-    }
+        reqwest::blocking::Client::builder().use_preconfigured_tls(config)
+    };
     #[cfg(not(target_os = "android"))]
-    reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder();
+    builder
 }

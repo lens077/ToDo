@@ -4,6 +4,7 @@ use tempfile::tempdir;
 fn todo(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_todo"))
         .current_dir(dir)
+        .env("TODO_INTELLIGENCE_ROOT", dir.join(".test-intelligence"))
         .args(args)
         .output()
         .unwrap()

@@ -2,61 +2,61 @@ package com.sumery.virgo
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
-import android.view.Gravity
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.Toast
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
- * 系统分享接收：任何 app 分享文本时提取第一个 http(s) 链接，直接 POST 到
- * todo-sync 服务器（不进 WebView 主界面）。Token 存 SharedPreferences；
- * 首次使用在本 activity 的极简表单里填写一次。
+ * 系统分享接收：任何 app 分享文本时提取第一个 http(s) 链接，转成深链交给
+ * 主界面（账号级同步，决策⑨之后的形态）。两个入口对应 AndroidManifest 的
+ * activity-alias：
+ * - `.ShareSave`「保存到 Virgo」：`virgo://reading/save?url=…` —— Rust 把链接
+ *   秒回入列本机阅读库，推送服务器由登录后的自动对账接管；本壳立即收尾。
+ * - `.ShareOpen`「在 Virgo 打开」：`virgo://reading/open?url=…` —— 同上入列，
+ *   另由前端直接打开这篇。
  *
- * 服务器地址与 token 的存储键与桌面端「同步」面板的约定保持同源：桌面端
- * 走 localStorage，移动端没有本地事实源（决策③），所以这里只存服务端凭据。
+ * 旧版在这里直连 todo-sync 服务器（SharedPreferences 存 token + 首次弹极简
+ * 表单）已删除：token 同步整条链路退役，凭据改为登录后由授权服务下发
+ * （Rust `auth::sync_credentials`），分享壳不再持有任何服务器凭据。
  */
 class ShareReceiverActivity : Activity() {
 
     companion object {
         const val TAG = "ShareReceiver"
-        const val PREFS = "virgo-sync"
-        const val KEY_BASE = "base"
-        const val KEY_TOKEN = "token"
-        const val DEFAULT_BASE = "https://todo-sync.apikv.com"
     }
 
-    private var pendingUrl: String? = null
+    /** 分享面板里的两个入口；直接启动（无别名）时按保存处理。 */
+    private enum class Mode { SAVE, OPEN }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingUrl = extractUrl(intent)
-        if (pendingUrl == null) {
-            toast("没有可保存的链接")
+        val mode = modeOf(intent)
+        val url = extractUrl(intent)
+        if (url == null) {
+            toast(if (mode == Mode.OPEN) "没有可打开的链接" else "没有可保存的链接")
             finish()
             return
         }
-        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        if (prefs.getString(KEY_TOKEN, "").isNullOrBlank()) {
-            showTokenForm()
-        } else {
-            save()
-        }
+        sendToApp(if (mode == Mode.OPEN) "open" else "save", url)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        pendingUrl = extractUrl(intent)
-        if (pendingUrl == null) finish() else save()
+        val mode = modeOf(intent)
+        val url = extractUrl(intent)
+        if (url == null) {
+            finish()
+        } else {
+            sendToApp(if (mode == Mode.OPEN) "open" else "save", url)
+        }
     }
 
-    /** 分享文本里抓第一个 http(s) 链接；没有就退回原文。 */
+    /** 经由哪个别名启动（component 是别名本身）；直接启动按保存处理。 */
+    private fun modeOf(source: Intent): Mode =
+        if (source.component?.className?.endsWith("ShareOpen") == true) Mode.OPEN else Mode.SAVE
+
+    /** 分享文本里抓第一个 http(s) 链接；没有就返回 null。 */
     private fun extractUrl(intent: Intent): String? {
         if (intent.action != Intent.ACTION_SEND) return null
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
@@ -64,94 +64,28 @@ class ShareReceiverActivity : Activity() {
             ?.takeIf { it.isNotBlank() }
     }
 
-    private fun showTokenForm() {
-        val padding = (16 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padding, padding * 2, padding, padding)
+    /**
+     * 组 `virgo://reading/<action>?url=…` 深链并拉起主界面（singleTask：冷启动
+     * 与已在前台都会走到 deep-link 插件的 on_open_url，Rust 侧
+     * `reading::handle_share_open` 接住）。保存模式先给一条反馈 toast。
+     * 分享壳立即收尾，不挡视线。
+     */
+    private fun sendToApp(action: String, url: String) {
+        if (action == "save") toast("已保存到 Virgo")
+        val link = Uri.parse("virgo://reading/$action")
+            .buildUpon()
+            .appendQueryParameter("url", url)
+            .build()
+        val main = Intent(Intent.ACTION_VIEW, link)
+            .setClassName(packageName, "$packageName.MainActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        try {
+            startActivity(main)
+        } catch (error: Exception) {
+            Log.w(TAG, "share to app failed", error)
+            toast("打开失败：${error.message?.take(120) ?: error.javaClass.simpleName}")
         }
-        val baseInput = EditText(this).apply {
-            hint = "服务器（默认 $DEFAULT_BASE）"
-            setText(DEFAULT_BASE)
-        }
-        val tokenInput = EditText(this).apply { hint = "Token（todo-sync-token）" }
-        val saveButton = Button(this).apply {
-            text = "保存 Token 并收藏链接"
-            setOnClickListener {
-                val base = baseInput.text.toString().trim().trimEnd('/')
-                    .ifBlank { DEFAULT_BASE }
-                val token = tokenInput.text.toString().trim()
-                if (token.isBlank()) {
-                    toast("Token 不能为空")
-                    return@setOnClickListener
-                }
-                getSharedPreferences(PREFS, MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_BASE, base)
-                    .putString(KEY_TOKEN, token)
-                    .apply()
-                root.removeAllViews()
-                save()
-            }
-        }
-        root.addView(baseInput)
-        root.addView(tokenInput)
-        root.addView(saveButton)
-        setContentView(root)
-    }
-
-    /** POST {base}/links；网络在子线程，结果回主线程提示。 */
-    private fun save() {
-        val url = pendingUrl ?: return
-        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        val base = prefs.getString(KEY_BASE, DEFAULT_BASE) ?: DEFAULT_BASE
-        val token = prefs.getString(KEY_TOKEN, "") ?: ""
-        val body = """{"url":${jsonString(url)}}"""
-        Thread {
-            var ok = false
-            var detail = ""
-            try {
-                val connection = URL("$base/links").openConnection() as HttpURLConnection
-                connection.requestMethod = "POST"
-                connection.setRequestProperty("Authorization", "Bearer $token")
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.doOutput = true
-                connection.connectTimeout = 10_000
-                connection.readTimeout = 15_000
-                connection.outputStream.use { it.write(body.toByteArray()) }
-                ok = connection.responseCode in 200..299
-                if (!ok) {
-                    detail = try {
-                        connection.errorStream?.bufferedReader()?.readText()?.take(160) ?: ""
-                    } catch (_: Exception) {
-                        ""
-                    }
-                }
-            } catch (error: Exception) {
-                detail = error.message ?: error.toString()
-                Log.w(TAG, "share save failed", error)
-            }
-            runOnUiThread {
-                toast(if (ok) "已保存到 Virgo：$url" else "保存失败：${detail.take(120)}")
-                finish()
-            }
-        }.start()
-    }
-
-    private fun jsonString(value: String): String {
-        val escaped = buildString {
-            for (char in value) {
-                when (char) {
-                    '"' -> append("\\\"")
-                    '\\' -> append("\\\\")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    else -> if (char < ' ') append("\\u%04x".format(char.code)) else append(char)
-                }
-            }
-        }
-        return "\"$escaped\""
+        finish()
     }
 
     private fun toast(message: String) {

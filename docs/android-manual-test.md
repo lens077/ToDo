@@ -1,13 +1,13 @@
-# Android 真机手工测试单（Virgo 0.1.1 / arm64）
+# Android 真机手工测试单（Virgo 0.1.2 / arm64）
 
 ## 安装包
 
-- 文件：`dist/virgo-0.1.1-arm64-release-signed.apk`（20,438,341 字节）
-- SHA-256：`178ea706efaae6eae2d21f37e4da9d600a46bc1dc9e60ce161fd8e8849932176`
+- 文件：`dist/virgo-0.1.2-arm64-release-signed.apk`（20,561,221 字节）
+- SHA-256：`5a57481f9d5f9594f240bc44cba5f6165e14461bf19e933920283bd5f9d47462`
 - 签名：Android debug keystore（`CN=Android Debug`），不是 Play 签名；自编译包，安装时系统会提示「未知来源」，允许即可。
 - ABI：arm64-v8a（只支持 64 位真机）
-- 版本：`versionName=0.1.1`，包名 `com.sumery.virgo`
-- 含本次修复：`UriPlugin`（SAF `content://` 文件导入）、移动端工作空间目录、Pro 图片代理 + P-256 设备证明。
+- 版本：`versionName=0.1.2`，包名 `com.sumery.virgo`
+- 含本次修复：SAF 目录选择与项目副本导入、创建 TODO.md、导出到 `Download/Virgo/` 或 SAF 目录、`content://` 文件导入、移动端工作空间目录、Pro 图片代理 + P-256 设备证明。
 
 ## 前置条件
 
@@ -26,7 +26,7 @@
 ## 安装
 
 ```bash
-adb install -r dist/virgo-0.1.1-arm64-release-signed.apk
+adb install -r dist/virgo-0.1.2-arm64-release-signed.apk
 ```
 
 或把 APK 传到手机，用文件管理器点开安装（允许未知来源）。
@@ -60,14 +60,46 @@ adb install -r dist/virgo-0.1.1-arm64-release-signed.apk
 
 期望：不再出现 `I/O error for content://…: No such file or directory`。
 
-### 4. 已知限制（不是本次要修的）
+### 4. 项目目录：导入副本（a2pick / 决策⑧）
 
-- Android 上没有目录选择器：点「选择项目 / 添加项目」会内联报 `Folder picker is not implemented on mobile`。这是 `a2pick` 未完成的一半，测试时请记录但不算失败。
+1. 在手机 `Download/virgo-demo/` 里放一份 `TODO.md`（含 1–2 条 checkbox）。
+2. 首屏「选择项目目录」（或「工作空间 → 添加项目」）→ 系统目录选择器 → 选 `Download/virgo-demo`。
+3. 应用会复制到自己的私有目录再打开；工作空间里应出现项目，任务正常渲染。
+4. 在应用里改一条任务，确认界面保存成功；回到文件管理器检查 `Download/virgo-demo/TODO.md` **没有变化**（这是副本方案的预期）。
+5. 强杀应用再启动：上次项目应仍能打开（指向手机内副本，不依赖原目录）。
+6. 再点「添加项目」选同一个原目录：会生成另一份副本（按路径去重不跨副本，属预期）。
+
+期望：不再出现 `Folder picker is not implemented on mobile`；项目能打开、能编辑副本，原目录不被改写。
+
+### 5. 创建 TODO.md
+
+1. 空状态「还没有 TODO.md？」→「选择目录并创建 TODO.md」→ 选一个没有 `TODO.md` 的目录（例如新建的 `Download/virgo-new/`）。
+2. 确认系统文件管理器里该目录**新增了 TODO.md**（这一步是显式写入原目录）。
+3. 应用打开这个目录的副本，列结构为 Todo / Doing / Done。
+4. 对已有 `TODO.md` 的目录再点一次创建：应报「该目录已有 TODO.md」，不覆盖。
+
+### 6. 另存为（下载目录 / 其他目录）
+
+1. 收件箱里打开任意一篇已解析文章；Android 每张卡的工具行有「另存为」按钮（触屏没有右键菜单）。
+2. 点「另存为 HTML」→ 原生弹窗选「下载目录（推荐）」。
+3. 确认通知显示 `Download/Virgo/<标题>/`，用系统文件管理器能在 `Download/Virgo/` 下看到正文文件与 `img/`（无图片时 `img/` 为空）。
+4. 点提示条的「打开」应拉起系统查看器；不应出现「打开目录」「复制路径」（Android 不提供按路径打开）。
+5. 再导出一次 Markdown：同一包裹目录复用，文件名不互相覆盖。
+6. 重新导出时选「其他目录…」→ SAF 目录（例如 `Documents/`）；确认文件写进所选目录。
+7. Android 8–9 上选「下载目录」应提示「Android 10 以下不能直接写下载目录，请选择「其他目录」」。
+
+### 7. 已知限制
+
+- Android 项目根是应用私有副本：编辑不回写手机原目录，原目录后续改动也不会自动同步（决策⑧）。
+- Android 11+ 的系统目录选择器不能把内部存储根、Download 根、`Android/data` 作为授权目标；Download 下的子目录可以选。
+- 导出后用应用内「打开」走 `content://`；HTML 里的相对 `img/...` 链接在部分查看器里不解析。要看完整包裹（正文 + 图片），请用系统文件管理器从 `Download/Virgo/<标题>/` 打开正文。
 - 手机网络必须能访问 X 正文接口；若只通代理域名，导入会失败在正文抓取那一步。
 
 ## 需要反馈的内容
 
-1. 每一步的截图（Pro 状态页、文章正文含图、飞行模式下同一篇文章）。
+1. 每一步的截图（Pro 状态页、文章正文含图、飞行模式下同一篇文章、项目副本、下载目录导出结果）。
 2. 文章标题与导入耗时（「刚刚 / N 分钟」）。
-3. 若有失败：完整报错文字 + 步骤 + 是否已登录 Pro。
-4. 结束后我可以按时间点在 node4 上核对代理计数与 device 绑定记录。
+3. 项目导入：所选原目录路径、副本在应用内打开后的项目名、原 `TODO.md` 是否保持不变。
+4. 导出：`Download/Virgo/` 下的实际文件名与 `img/` 图片数量；「打开」是否能拉起查看器（HTML 图片是否可见，见已知限制）。
+5. 若有失败：完整报错文字 + 步骤 + 是否已登录 Pro。
+6. 结束后我可以按时间点在 node4 上核对代理计数与 device 绑定记录。

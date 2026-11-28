@@ -11,6 +11,7 @@
 import * as React from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauriRuntime } from '../lib/readingSync';
+import { isAndroidRuntime } from '../lib/platform';
 import { reading, resolveExportNaming, type ReadingExportFormat } from '../lib/reading';
 import { currentAppSettings } from '../lib/appSettings';
 import { recordExport } from '../lib/readingExportRecords';
@@ -22,6 +23,10 @@ export interface ExportNotice {
   path?: string;
   /** 导出成功时的包裹目录；提示条据此显示「打开目录」「复制路径」。 */
   dir?: string;
+  /** Android：主文件的 content:// 地址；「打开」走系统查看器。 */
+  uri?: string;
+  /** Android：导出落在下载目录/SAF 目录，不显示「打开目录」「复制路径」。 */
+  mobile?: boolean;
   /** `dir-missing` 时用来重存：文章 ID 与上次的格式。 */
   redownload?: { id: string; format: ReadingExportFormat };
 }
@@ -48,10 +53,32 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
       }
       setExportBusy(true);
       try {
-        const dir = await open({ directory: true, multiple: false, title: '选择保存目录（将写入文章的包裹目录：正文 + img/）' });
-        if (typeof dir !== 'string') return;
         // 命名在点击时取当前设置：产品后缀（默认）/ 仅标题 / 自定义前后缀。
         const naming = resolveExportNaming(currentAppSettings());
+        if (isAndroidRuntime()) {
+          const result = await reading.exportArticleMobile(articleId, format, naming);
+          recordExport({
+            articleId,
+            path: result.path,
+            dir: result.dir,
+            uri: result.uri,
+            format,
+            images: result.images,
+            savedAt: Date.now(),
+          });
+          onNotice({
+            kind: 'status',
+            message: `已保存到 ${result.path}（图片 ${result.images} 张）`,
+            path: result.path,
+            dir: result.dir,
+            uri: result.uri,
+            mobile: true,
+            redownload: { id: articleId, format },
+          });
+          return;
+        }
+        const dir = await open({ directory: true, multiple: false, title: '选择保存目录（将写入文章的包裹目录：正文 + img/）' });
+        if (typeof dir !== 'string') return;
         const result = await reading.exportArticle(articleId, format, dir, naming);
         // 记下这次保存：卡片据此常驻「打开目录」，提示条消失后也能找回。
         recordExport({
@@ -71,7 +98,10 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
           redownload: { id: articleId, format },
         });
       } catch (cause) {
-        onNotice({ kind: 'error', message: cause instanceof Error ? cause.message : String(cause) });
+        const message = cause instanceof Error ? cause.message : String(cause);
+        // Android 的原生二选一被取消不是错误：不弹提示条。
+        if (message.includes('已取消保存')) return;
+        onNotice({ kind: 'error', message });
       } finally {
         setExportBusy(false);
       }
@@ -82,11 +112,12 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
   return { exportArticle, exportBusy };
 }
 
-/** 用系统默认应用打开导出的文件（失败降级为错误提示）。 */
+/** 用系统默认应用打开导出的文件（失败降级为错误提示）。Android 走 content://。 */
 export async function openExportedFile(notice: ExportNotice, onNotice: (notice: ExportNotice) => void): Promise<void> {
   if (!notice.path) return;
   try {
-    await reading.openSavedFile(notice.path);
+    if (notice.uri) await reading.openSavedUri(notice.uri);
+    else await reading.openSavedFile(notice.path);
   } catch (cause) {
     onNotice({ kind: 'error', message: cause instanceof Error ? cause.message : String(cause) });
   }
@@ -96,12 +127,15 @@ export async function openExportedFile(notice: ExportNotice, onNotice: (notice: 
  * 在访达 / 资源管理器中显示导出的包裹目录。Rust 侧只放行已存在的目录，
  * 所以打开失败基本等同于「目录不在了」：换成 `dir-missing` 提示，按钮从
  * 「打开目录」变成「重新下载」，而不是只丢一句原始错误。
+ *
+ * Android 没有可按路径打开的目录（展示路径在 MediaStore/SAF 里），提示条
+ * 不渲染这个按钮，函数留作防御。
  */
 export async function openExportedDir(
   notice: ExportNotice,
   onNotice: (notice: ExportNotice) => void,
 ): Promise<void> {
-  if (!notice.dir) return;
+  if (!notice.dir || notice.mobile) return;
   try {
     await reading.openSavedDir(notice.dir);
   } catch {

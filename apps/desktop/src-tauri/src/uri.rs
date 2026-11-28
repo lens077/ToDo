@@ -43,7 +43,7 @@ pub fn materialize(path: &str) -> Result<ImportSource, String> {
     let cache = std::env::var_os("TMPDIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())
-        .or_else(|| crate::mobile_data_dir())
+        .or_else(crate::mobile_data_dir)
         .unwrap_or_else(std::env::temp_dir);
     let file_name = sanitize_name(&name);
     let target = cache.join(format!("import-{}-{file_name}", std::process::id()));
@@ -78,6 +78,10 @@ mod bridge {
         let _ = URI.set(handle);
     }
 
+    pub fn handle() -> Result<&'static PluginHandle<tauri::Wry>, String> {
+        URI.get().ok_or_else(|| "SAF 插件未初始化".to_string())
+    }
+
     #[derive(serde::Deserialize)]
     struct Contents {
         data: String,
@@ -86,9 +90,7 @@ mod bridge {
     }
 
     pub fn read(uri: &str) -> Result<(String, Vec<u8>), String> {
-        let handle = URI
-            .get()
-            .ok_or_else(|| "SAF 读取插件未初始化".to_string())?;
+        let handle = handle()?;
         let contents: Contents = handle
             .run_mobile_plugin("read", serde_json::json!({ "uri": uri }))
             .map_err(|error| format!("读取所选文件失败：{error}"))?;
@@ -101,3 +103,97 @@ mod bridge {
 
 #[cfg(target_os = "android")]
 pub use bridge::install;
+
+#[cfg(target_os = "android")]
+pub use bridge::handle;
+
+/// 项目目录选择的返回：`path` 是复制到应用私有目录后的真实路径。
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ImportedProject {
+    pub path: String,
+    pub name: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// 导出目标。Kotlin 的原生二选一返回两种形状：
+/// `{"kind":"downloads"}` 或 `{"kind":"tree","uri":"…","name":"…"}`。
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ExportTarget {
+    Downloads,
+    Tree { uri: String, name: String },
+}
+
+/// 导出到下载目录/SAF 树后的展示路径与可打开的主文件 URI。
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PublishedExport {
+    pub path: String,
+    pub dir: String,
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub files: u64,
+}
+
+#[cfg(target_os = "android")]
+pub async fn pick_project_directory(
+    create_todo: bool,
+    todo: &str,
+) -> Result<Option<ImportedProject>, String> {
+    bridge::handle()?
+        .run_mobile_plugin_async(
+            "pickProjectDirectory",
+            serde_json::json!({ "createTodo": create_todo, "todo": todo }),
+        )
+        .await
+        .map_err(|error| format!("选择项目目录失败：{error}"))
+}
+
+#[cfg(target_os = "android")]
+pub async fn choose_export_target() -> Result<Option<ExportTarget>, String> {
+    bridge::handle()?
+        .run_mobile_plugin_async("chooseExportTarget", serde_json::json!({}))
+        .await
+        .map_err(|error| format!("选择保存目标失败：{error}"))
+}
+
+#[cfg(target_os = "android")]
+pub async fn publish_download(
+    source_dir: &str,
+    relative_dir: &str,
+) -> Result<PublishedExport, String> {
+    bridge::handle()?
+        .run_mobile_plugin_async(
+            "publishDownload",
+            serde_json::json!({ "sourceDir": source_dir, "relativeDir": relative_dir }),
+        )
+        .await
+        .map_err(|error| format!("保存到下载目录失败：{error}"))
+}
+
+#[cfg(target_os = "android")]
+pub async fn publish_tree(tree_uri: &str, source_dir: &str) -> Result<PublishedExport, String> {
+    bridge::handle()?
+        .run_mobile_plugin_async(
+            "publishTree",
+            serde_json::json!({ "treeUri": tree_uri, "sourceDir": source_dir }),
+        )
+        .await
+        .map_err(|error| format!("保存到所选目录失败：{error}"))
+}
+
+#[cfg(target_os = "android")]
+pub async fn open_document(uri: &str) -> Result<(), String> {
+    bridge::handle()?
+        .run_mobile_plugin_async::<serde_json::Value>(
+            "openDocument",
+            serde_json::json!({ "uri": uri }),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("打开文件失败：{error}"))
+}

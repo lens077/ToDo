@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
+import { isAndroidRuntime } from './platform';
 import { reading } from './reading';
 import type { ReadingArticleDetail } from './reading';
 import { sourceKey, sourceQuery } from './taskSources';
@@ -133,6 +134,87 @@ export interface ContractCheckReport {
   contract_path: string | null;
   enforcement: 'observe' | 'guided' | 'enforced';
   findings: ContractFinding[];
+}
+
+export interface AuditFindingSummary {
+  id: string;
+  rule_id: string;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+  status: string;
+  subject_kind: string;
+  subject_id: string;
+  path_rel: string | null;
+  line_start: number | null;
+  line_end: number | null;
+  quote: string | null;
+  evidence_level: string;
+}
+
+export interface AuditRunSummary {
+  id: string;
+  project_key: string;
+  snapshot_id: string;
+  ruleset_digest: string;
+  scope: string;
+  trigger: string;
+  started_at: string;
+  finished_at: string | null;
+  exit_code: number | null;
+  state: string;
+  findings_count: number;
+  partial_reasons: string[];
+}
+
+export interface AuditRunDetail {
+  run: AuditRunSummary;
+  report_json: string | null;
+  rule_states: Array<{
+    rule_id: string;
+    rule_version: number;
+    state: string;
+    complete: boolean;
+    reads_ok: boolean;
+    truncated: boolean;
+    finding_count: number;
+    partial_reasons: string[];
+    error: string | null;
+  }>;
+  findings: AuditFindingSummary[];
+}
+
+export interface AuditExecution {
+  project: { project_key: string; name: string; canonical_path: string };
+  snapshot: { id: string; captured_at: string; trigger: string; scan_state: string };
+  outcome: {
+    run_id: string;
+    ruleset_digest: string;
+    scope: string;
+    trigger: string;
+    exit_code: number;
+    state: string;
+    findings: AuditFindingSummary[];
+    rule_states: Array<{ rule_id: string; state: string; complete: boolean; error: string | null }>;
+  };
+}
+
+export interface StandardsBundle {
+  profile: { kind: string; detail: string; configured: boolean };
+  agents_md: { target_path: string; digest: string; content: string; rationale: string };
+  skills: Array<{ target_path: string; digest: string; content: string; rationale: string }>;
+  acceptance_rules: Array<{ id: string; title: string; severity: string; rationale: string }>;
+}
+
+export interface RoadmapSummary {
+  schema_version: number;
+  workstreams: Array<{
+    id: string;
+    title: string;
+    status: string;
+    milestones: Array<{ id: string; title: string; status: string }>;
+  }>;
+  todo_mappings: Array<{ source_path: string; task_id: string; workstream_id: string; milestone_id: string | null }>;
+  module_evolution: Array<{ module_id: string; workstream_id: string; state: string; notes: string }>;
 }
 
 export interface HistoryEntry {
@@ -1118,9 +1200,56 @@ export const desktop = {
     return await call<string>('alignment_prompt', { sourcePath });
   },
 
+  async intelligenceAudit(projectPath: string, full = false): Promise<AuditExecution> {
+    if (useHttp()) return await api<AuditExecution>(`/intelligence/audit?full=${full}`, { method: 'POST', body: {} });
+    if (!isTauriRuntime()) throw new DesktopBridgeError('演示模式没有审计后端，请使用桌面版或 todo serve。');
+    return await call<AuditExecution>('intelligence_audit', { projectPath, full });
+  },
+
+  async intelligenceHistory(projectPath: string, limit = 20): Promise<AuditRunSummary[]> {
+    if (useHttp()) return await api<AuditRunSummary[]>(`/intelligence/history?limit=${limit}`);
+    if (!isTauriRuntime()) return [];
+    return await call<AuditRunSummary[]>('intelligence_history', { projectPath, limit });
+  },
+
+  async intelligenceShow(runId: string): Promise<AuditRunDetail | null> {
+    if (useHttp()) return await api<AuditRunDetail | null>(`/intelligence/runs/${encodeURIComponent(runId)}`);
+    if (!isTauriRuntime()) return null;
+    return await call<AuditRunDetail | null>('intelligence_show', { runId });
+  },
+
+  async intelligenceFindings(projectPath: string, status?: string): Promise<AuditFindingSummary[]> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : '';
+    if (useHttp()) return await api<AuditFindingSummary[]>(`/intelligence/findings${query}`);
+    if (!isTauriRuntime()) return [];
+    return await call<AuditFindingSummary[]>('intelligence_findings', { projectPath, status: status ?? null });
+  },
+
+  async intelligenceStandards(projectPath: string): Promise<StandardsBundle> {
+    if (useHttp()) return await api<StandardsBundle>('/intelligence/standards');
+    if (!isTauriRuntime()) throw new DesktopBridgeError('演示模式没有 Standards 后端。');
+    return await call<StandardsBundle>('intelligence_standards', { projectPath });
+  },
+
+  async intelligenceRoadmap(projectPath: string): Promise<RoadmapSummary | null> {
+    if (useHttp()) return await api<RoadmapSummary | null>('/intelligence/roadmap');
+    if (!isTauriRuntime()) return null;
+    return await call<RoadmapSummary | null>('intelligence_roadmap', { projectPath });
+  },
+
+  async intelligenceModel(projectPath: string): Promise<unknown | null> {
+    if (useHttp()) return await api<unknown | null>('/intelligence/model');
+    if (!isTauriRuntime()) return null;
+    return await call<unknown | null>('intelligence_model', { projectPath });
+  },
+
   async chooseAndOpenProject(): Promise<DesktopSnapshot | null> {
     if (!isTauriRuntime()) {
       throw new DesktopBridgeError('浏览器不能打开本机目录，请使用桌面端或连接目标仓库的 todo serve 项目服务。');
+    }
+    if (isAndroidRuntime()) {
+      const opened = await call<unknown | null>('android_open_project_dir');
+      return opened ? normalizeSnapshot(opened) : null;
     }
     const selected = await open({ directory: true, multiple: false, title: '选择项目根目录' });
     return typeof selected === 'string' ? this.openProject(selected) : null;
@@ -1131,6 +1260,10 @@ export const desktop = {
   async chooseAndCreateProject(): Promise<DesktopSnapshot | null> {
     if (!isTauriRuntime()) {
       throw new DesktopBridgeError('浏览器不能创建本机文件，请使用桌面端或在仓库里运行 todo init。');
+    }
+    if (isAndroidRuntime()) {
+      const opened = await call<unknown | null>('android_create_project');
+      return opened ? normalizeSnapshot(opened) : null;
     }
     const selected = await open({ directory: true, multiple: false, title: '选择要创建 TODO.md 的目录（将写入 TODO.md）' });
     if (typeof selected !== 'string') return null;

@@ -58,21 +58,8 @@ export function readSyncConfig(): SyncConfig | null {
   }
 }
 
-export function writeSyncConfig(config: SyncConfig): void {
-  try {
-    window.localStorage.setItem(SYNC_CONFIG_KEY, JSON.stringify({ base: config.base.trim(), token: config.token.trim() }));
-  } catch {
-    // 存储不可用时本次会话仍可用。
-  }
-}
-
-export function clearSyncConfig(): void {
-  try {
-    window.localStorage.removeItem(SYNC_CONFIG_KEY);
-  } catch {
-    // 存储不可用时无需清理。
-  }
-}
+// 手工 token 配置的写入/清除已删除（同步绑定账号，凭据由授权服务下发）；
+// readSyncConfig 保留为旧配置的只读兜底，存量用户升级后仍能自动对账。
 
 /** 交给 Rust 常驻线程；重复调用会以新配置重启连接。 */
 export async function startSyncWatcher(config: SyncConfig): Promise<void> {

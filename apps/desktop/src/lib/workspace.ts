@@ -7,6 +7,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
+import { isAndroidRuntime } from './platform';
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -130,6 +131,9 @@ export const workspace = {
   /** Directory picker. The mock answers with a synthetic path. */
   async pickDirectory(title: string): Promise<string | null> {
     if (isTauriRuntime()) {
+      // Android has no Tauri folder dialog; the Kotlin SAF picker copies the
+      // chosen directory into app-private storage and returns a real path.
+      if (isAndroidRuntime()) return call<string | null>('android_pick_project_dir');
       const selected = await open({ directory: true, multiple: false, title });
       return typeof selected === 'string' ? selected : null;
     }

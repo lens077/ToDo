@@ -70,6 +70,16 @@ spec:
               value: {{ .Values.config.tokenTTL | quote }}
             - name: CLIENT_SCHEME
               value: {{ .Values.config.clientScheme | quote }}
+            # 账号级同步（2026-11-28 拍板）：激活/刷新响应随令牌下发同步凭据，
+            # 客户端登录后自动对账阅读库。syncToken 为空时不下发（未部署同步）。
+            - name: VIRGO_SYNC_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: sync-token
+                  optional: true
+            - name: VIRGO_SYNC_BASE
+              value: {{ .Values.config.syncBase | quote }}
             - name: TOKEN_KEY_FILE
               value: /etc/virgo-auth/{{ .Values.tokenKey.fileName }}
             # 把 CA 目录指给 pgx：DSN 里用 sslmode=verify-full 时靠它验 CNPG 证书。

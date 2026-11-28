@@ -12,15 +12,17 @@ use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use todo_core::{
-    diff_lines, import_text, parse_file, review_alignment, scan, AiListFilter, AiRecord, AiStore,
-    CaptureProject, Change, ColumnSetupOptions, ColumnSetupPreview, ColumnSetupSelection,
-    DesktopBackend, DesktopIntent, History, LockedWriter, MoveTarget, PriorityScope,
-    ProjectBackend, ProjectSnapshot, ScanOptions,
+    build_standards_bundle, diff_lines, get_audit_run, import_text, list_audit_runs, list_findings,
+    load_model, load_profile, load_roadmap, parse_file, review_alignment, run_audit_context, scan,
+    AiListFilter, AiRecord, AiStore, AuditContext, AuditScope, AuditTrigger, CaptureProject,
+    Change, ColumnSetupOptions, ColumnSetupPreview, ColumnSetupSelection, DesktopBackend,
+    DesktopIntent, History, IntelligenceProject, IntelligenceStore, LockedWriter, MoveTarget,
+    PriorityScope, ProjectBackend, ProjectSnapshot, ScanOptions,
 };
 use tower_http::{cors::CorsLayer, services::ServeDir};
 
@@ -160,6 +162,13 @@ pub fn router_with_ai_store(
         .route("/tasks/{id}/move", post(move_task))
         .route("/scan", get(run_scan))
         .route("/contract-check", get(contract_check))
+        .route("/intelligence/audit", post(intelligence_audit))
+        .route("/intelligence/history", get(intelligence_history))
+        .route("/intelligence/findings", get(intelligence_findings))
+        .route("/intelligence/standards", get(intelligence_standards))
+        .route("/intelligence/roadmap", get(intelligence_roadmap))
+        .route("/intelligence/model", get(intelligence_model))
+        .route("/intelligence/runs/{run_id}", get(intelligence_show))
         .route("/scan/import", post(import_scan))
         .route("/history", get(history))
         .route("/history/{version}/diff", get(history_diff))
@@ -543,6 +552,138 @@ fn yes() -> bool {
     true
 }
 /// Read-only Project Contract validation for the open project root.
+#[derive(Default, Deserialize)]
+struct AuditQuery {
+    #[serde(default)]
+    full: bool,
+}
+
+fn intelligence_store() -> Result<IntelligenceStore, ApiError> {
+    IntelligenceStore::global().map_err(ApiError::from)
+}
+
+fn intelligence_root(state: &ServeState) -> PathBuf {
+    if state.path.is_dir() {
+        state.path.clone()
+    } else {
+        state
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| state.path.clone())
+    }
+}
+
+fn intelligence_project(state: &ServeState) -> Result<IntelligenceProject, ApiError> {
+    IntelligenceProject::discover(&intelligence_root(state)).map_err(ApiError::from)
+}
+
+async fn intelligence_audit(
+    State(state): State<Arc<ServeState>>,
+    Query(query): Query<AuditQuery>,
+) -> ApiResult<serde_json::Value> {
+    state.writable()?;
+    let store = intelligence_store()?;
+    let context = AuditContext::for_root(intelligence_root(&state))
+        .with_scope(if query.full {
+            AuditScope::Full
+        } else {
+            AuditScope::Incremental
+        })
+        .with_trigger(AuditTrigger::Manual);
+    let execution = run_audit_context(&store, &context).map_err(ApiError::from)?;
+    let value = serde_json::to_value(execution).map_err(|error| ApiError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: error.to_string(),
+    })?;
+    Ok(Json(value))
+}
+
+#[derive(Default, Deserialize)]
+struct IntelligenceQuery {
+    limit: Option<u32>,
+    status: Option<String>,
+}
+
+async fn intelligence_history(
+    State(state): State<Arc<ServeState>>,
+    Query(query): Query<IntelligenceQuery>,
+) -> ApiResult<serde_json::Value> {
+    let store = intelligence_store()?;
+    store.open().map_err(ApiError::from)?;
+    let project = intelligence_project(&state)?;
+    let runs = list_audit_runs(&store, &project.project_key, query.limit.unwrap_or(50))
+        .map_err(ApiError::from)?;
+    Ok(Json(serde_json::to_value(runs).map_err(|error| {
+        ApiError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: error.to_string(),
+        }
+    })?))
+}
+
+async fn intelligence_show(
+    State(_state): State<Arc<ServeState>>,
+    AxumPath(run_id): AxumPath<String>,
+) -> ApiResult<serde_json::Value> {
+    let store = intelligence_store()?;
+    store.open().map_err(ApiError::from)?;
+    let detail = get_audit_run(&store, &run_id).map_err(ApiError::from)?;
+    Ok(Json(serde_json::to_value(detail).map_err(|error| {
+        ApiError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: error.to_string(),
+        }
+    })?))
+}
+
+async fn intelligence_findings(
+    State(state): State<Arc<ServeState>>,
+    Query(query): Query<IntelligenceQuery>,
+) -> ApiResult<serde_json::Value> {
+    let store = intelligence_store()?;
+    store.open().map_err(ApiError::from)?;
+    let project = intelligence_project(&state)?;
+    let findings = list_findings(
+        &store,
+        &project.project_key,
+        query.status.as_deref(),
+        query.limit.unwrap_or(500),
+    )
+    .map_err(ApiError::from)?;
+    Ok(Json(serde_json::to_value(findings).map_err(|error| {
+        ApiError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: error.to_string(),
+        }
+    })?))
+}
+
+async fn intelligence_standards(
+    State(state): State<Arc<ServeState>>,
+) -> ApiResult<todo_core::StandardsBundle> {
+    let profile = load_profile(&intelligence_root(&state)).map_err(ApiError::from)?;
+    let bundle = build_standards_bundle(&profile).map_err(ApiError::from)?;
+    Ok(Json(bundle))
+}
+
+async fn intelligence_roadmap(
+    State(state): State<Arc<ServeState>>,
+) -> ApiResult<Option<todo_core::Roadmap>> {
+    let roadmap = load_roadmap(&intelligence_root(&state)).map_err(ApiError::from)?;
+    Ok(Json(roadmap))
+}
+
+async fn intelligence_model(
+    State(state): State<Arc<ServeState>>,
+) -> ApiResult<Option<todo_core::ModelGraph>> {
+    let store = intelligence_store()?;
+    store.open().map_err(ApiError::from)?;
+    let project = intelligence_project(&state)?;
+    let model = load_model(&store, &project.project_key).map_err(ApiError::from)?;
+    Ok(Json(model))
+}
+
 async fn contract_check(
     State(state): State<Arc<ServeState>>,
 ) -> ApiResult<todo_core::ContractCheckReport> {

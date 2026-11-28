@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project Intelligence v1 最终决策与 Agent 执行方案</title>
+<style>
+body{margin:0;background:#f4f6f7;color:#20262c;font:15px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:980px;margin:32px auto;padding:0 18px 60px}.hero,.s{background:white;border:1px solid #e1e5e8;border-radius:12px;padding:28px 32px;margin:14px 0}
+h1{font-size:30px;line-height:1.3;margin:8px 0 14px}h2{font-size:22px;margin:0 0 14px}h3{font-size:17px;margin:22px 0 8px}
+.k{color:#456477;font-size:12px;letter-spacing:.12em;font-weight:700}.lead{font-size:18px;color:#47515a}.meta,.small{color:#6c7680;font-size:13px}
+.call{padding:14px 16px;border:1px solid #d7e2e8;background:#eff4f6;border-radius:9px;margin:14px 0}.warn{background:#fff6e9;border-color:#ead8b8}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.tile{border:1px solid #e2e6e9;border-radius:9px;padding:13px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}td,th{border:1px solid #e0e5e8;padding:9px 11px;text-align:left;vertical-align:top}th{background:#f3f6f7}
+code{background:#f0f2f4;padding:2px 4px;border-radius:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#20272e;color:#edf1f4;padding:17px;border-radius:9px;font-size:13px}
+li{margin:5px 0}hr{border:0;border-top:1px solid #e2e6e9;margin:22px 0}
+@media(max-width:650px){main{margin:10px auto;padding:0 9px 30px}.hero,.s{padding:20px 17px}h1{font-size:25px}.grid{grid-template-columns:1fr}table{display:block;overflow-x:auto}}
+</style></head><body><main>
+<section class="hero">
+<div class="k">VIRGO / PROJECT INTELLIGENCE</div>
+<h1>Project Intelligence v1<br>最终决策与 Agent 落地执行方案</h1>
+<p class="lead">让 AI 真正理解一个软件项目，并持续帮助它正确地发展。通过代码、文档、计划、Git 历史、测试和项目规范，理解项目真实状态、整体结构、目标与演进关系；建立可信项目全景图，规划未来，并将项目类型规范转化为可执行、可验证、可验收的 Agent 规则。</p>
+<p class="meta">执行范围：Phase 0 · 只读核对与正式设计文档落盘</p>
+<div class="call"><b>最高级产品决策</b><br>产品目标是项目理解与持续演进。Audit、Acceptance、Evidence、Snapshot、Finding、Ruleset、AuditRun 是支撑基础设施，不是产品本身。</div>
+<div class="call warn"><b>权限边界</b><br>本轮只允许检查仓库并创建/更新指定设计文档。禁止修改业务代码、配置、数据库、TODO.md、TODO.archive.md、.virgo/project.yaml 或其他项目权威文件；禁止创建数据库、迁移、运行构建/测试/二进制；禁止 commit、push、deploy。Phase 1 必须单独批准。</div>
+</section>
+
+<section class="s"><h2>1. 不可偏离的产品定义</h2>
+<p><b>Project Intelligence 是 Virgo 中持续理解项目并辅助项目演进的智能系统。</b>它要回答：项目是什么、现在真实做到哪一步、为什么这样发展、接下来应该往哪里走。</p>
+<div class="grid">
+<div class="tile"><b>Discovery｜项目发现</b>识别项目类型、技术栈、目录结构、模块边界、关键入口、依赖、文档、测试、Git 状态和现有规范。</div>
+<div class="tile"><b>Audit｜现状审计</b>核对代码、文档、计划、决策和 Git 的一致性，识别实现与预期的偏差。</div>
+<div class="tile"><b>Modeling｜项目建模</b>形成目标、模块、组件、依赖、约束、决策、状态、风险和演进关系组成的项目模型。</div>
+<div class="tile"><b>Roadmap｜路线规划</b>规划目标、多个并行主线、支线、里程碑、模块演进和下一阶段工作。</div>
+<div class="tile"><b>Standards｜规范对齐</b>按项目类型形成 Agent.md、Skills、MCP 使用约定、工程标准和可执行验收规则。</div>
+<div class="tile"><b>Continuous Verification｜持续验证</b>随代码、文档、计划变化重新验证项目模型，提示变化及影响。</div>
+</div>
+<h3>产品边界</h3>
+<ul>
+<li>不是普通静态代码扫描器，也不是只输出 Finding 列表的审计工具。</li>
+<li>不是 Roadmap/ToDo 的替代品。ToDo 管具体任务；Project Intelligence 解释任务服务哪个目标、关联哪些模块和依赖、项目如何演进。</li>
+<li>不是 Agent Runtime，不接管外部 Agent 执行循环；不新建 Runtime 或 MCP 服务，优先复用 CLI 与外部 Agent 协议。</li>
+<li>Git commit 是变更证据，不等于用户意图、决策批准或任务完成。</li>
+<li>不强制单一主线。允许多主线、无主线、模块独立演进。主线/支线是项目图上的规划视图，不是模块分类。</li>
+<li>Agent 默认只读，先生成提案与 Diff；修改项目权威文件必须由用户确认。</li>
+</ul>
+<h3>项目全景图最低内容</h3>
+<ul><li>项目目标与批准决策，含来源、状态和可信度。</li><li>系统结构：模块、组件、技术栈、入口、边界、依赖与约束。</li><li>真实状态：已实现、部分实现、未实现、未知、已废弃，均可追溯证据。</li><li>代码/文档/计划/决策/测试/Git 之间的一致性差异。</li><li>演进历史、未来目标、Workstream、Milestone、风险、阻塞和建议工作。</li><li>项目类型对应的开发标准、Agent 指引和验收规则。</li></ul>
+</section>
+
+<section class="s"><h2>2. 统一项目模型与事实来源</h2>
+<h3>统一 DAG 项目图</h3>
+<p>用统一有向关系模型表达 Goal、Decision、Module、Component、Dependency、Constraint、Milestone、Task Mapping 和演进关系。Workstream 是规划视图，不是底层实体分类。模型支持多主线、无主线、模块独立演进和跨模块依赖。</p>
+<table><tr><th>概念</th><th>职责与边界</th></tr>
+<tr><td>Project Model</td><td>项目全景结构化表达；不等于扫描结果或 Finding 集合。</td></tr>
+<tr><td>Goal / Decision</td><td>表达目标和已批准决策；不能从代码或 commit 推断为批准意图。</td></tr>
+<tr><td>Module / Component</td><td>表达职责与边界，不要求与目录一一对应。</td></tr>
+<tr><td>Dependency / Constraint</td><td>区分代码依赖、任务依赖、产品约束。</td></tr>
+<tr><td>Milestone</td><td>可验证的阶段结果，必须有完成条件，不只是日期标签。</td></tr>
+<tr><td>Finding</td><td>审计问题或偏差，不代表项目模型中的所有正向事实。</td></tr>
+<tr><td>Evidence</td><td>支持或反驳结论的依据；证据真实不代表解释必然正确。</td></tr></table>
+<h3>事实来源规则</h3>
+<table><tr><th>信息</th><th>优先来源</th><th>不可作出的推断</th></tr>
+<tr><td>当前实现</td><td>当前代码、配置、可验证运行/测试证据</td><td>不能只凭 README/TODO 宣称已实现</td></tr>
+<tr><td>产品意图</td><td>用户确认、批准需求、决策记录</td><td>不能从代码或提交信息推断意图</td></tr>
+<tr><td>计划</td><td>Roadmap、TODO、明确计划文件</td><td>计划任务不等于已实现</td></tr>
+<tr><td>验证状态</td><td>测试结果、CI 记录、可重复验证</td><td>测试文件存在不等于测试通过</td></tr>
+<tr><td>演进历史</td><td>Git log/diff、文档变更、会话记录</td><td>commit 不等于任务完成或决策批准</td></tr></table>
+<p>证据等级统一为 <b>Verified / Supported / Suspected / Inference / Rejected</b>。区分证据真实性与语义解释可信度；无直接证据不能标 Verified。</p>
+<h3>与 Virgo 现有系统的边界</h3>
+<ul><li><code>TODO.md</code> 继续是当前任务事实源；不另建平行任务系统。</li><li>Roadmap/Project Model 负责目标、阶段、模块与演进关系，通过显式映射关联 TODO。</li><li>项目级规范与模型属于项目权威内容；机器环境、个人确认属于本地覆盖；扫描索引和审计结果属于派生/历史数据。</li><li>不为新功能重构无关系统；以现有调用链、CLI 和测试证据为基础。</li></ul>
+</section>
+
+<section class="s"><h2>3. 系统分层与持久化</h2>
+<table><tr><th>层</th><th>职责</th><th>产物</th></tr>
+<tr><td>Discovery</td><td>发现项目输入、类型、结构、来源和能力边界</td><td>Inventory、Input Manifest、Type Profile</td></tr>
+<tr><td>Evidence & Audit</td><td>采集证据、执行规则、检测偏差、保留审计上下文</td><td>Evidence、Finding、AuditRun、Snapshot</td></tr>
+<tr><td>Project Modeling</td><td>整合事实、意图、结构、依赖和历史</td><td>Project Graph、Overview、Provenance</td></tr>
+<tr><td>Planning</td><td>规划目标差距、路径、里程碑和模块演进</td><td>Goals、Workstreams、Milestones、Proposals</td></tr>
+<tr><td>Standards & Alignment</td><td>按项目类型生成可执行规范并对齐外部 Agent</td><td>Agent.md、Skills、Rulesets、Prompt/Review</td></tr>
+<tr><td>Continuous Verification</td><td>检测变化、重验受影响结论</td><td>Model Delta、Stale Findings、Roadmap Proposal</td></tr></table>
+<div class="call"><b>架构硬要求：</b>Audit 结果不能直接等同 Project Model。模型必须表达正向事实、目标、模块、依赖、决策和演进。Roadmap 不能只从 Finding 列表生成，必须结合批准目标、模型、历史和现实约束。</div>
+<ul><li>建议独立使用 <code>~/.todo/intelligence/intelligence.sqlite</code>，不升级现有 <code>workspace.sqlite</code> Schema v4。</li><li>项目内文件承载可共享、可审查的项目级事实；本地库承载索引、AuditRun、Snapshot、Evidence 元数据和历史。</li><li>派生索引可重建；批准决策、项目规范和项目级模型不可被扫描覆盖。</li><li>Snapshot、AuditRun、Ruleset Snapshot、Finding 保留引用关系；被引用历史不得被 GC 删除。</li></ul>
+</section>
+
+<section class="s"><h2>4. Audit / Acceptance / Evidence 最终技术决策</h2>
+<h3>4.1 Audit 与 Completion Gate 分离</h3>
+<ul><li>Audit Verdict 回答本次审计发现及完整性；Completion Gate 回答任务是否允许完成，两者独立。</li><li>Observe 只报告；Guided 报告并建议修复；Enforced 对明确配置的完成规则执行阻断。</li><li><code>VPC001</code> 在任何模式（含 Observe）始终阻断，按既有 CLI 契约 exit 6。Observe 的 exit 0 只适用于非 VPC001 普通 Finding。</li><li>审计不完整、规则无法执行、输入超限等使用 exit 7，不能视为通过；必须保留诊断输出。</li><li>Completion Gate 使用独立 <code>applies_to: completion</code> 白名单；纳入现有 <code>completion-policy: strict</code> 必填要求、证据止于当前 HEAD、测试证据要求。</li><li>Enforced 覆盖 CLI 完成、Desktop 拖入 Done 和勾选入口。</li></ul>
+<h3>4.2 Acceptance 兼容策略</h3>
+<p>规则优先级：Preset &lt; Contract &lt; <code>.virgo/acceptance.yaml</code> &lt; TODO frontmatter。逐规则解析并记录 provenance。</p>
+<ul><li>顶层定义 <code>schema_version</code> 与 <code>requires.tool</code>。</li><li>未知字段 Warning 并保留原文；不使用 <code>deny_unknown_fields</code> 导致整份文件失败。</li><li>高 schema 版本、工具版本不满足、未知规则：只读报告，Audit partial/errored、exit 7；相关完成门不得判定通过。</li><li>当前 CLI 为 0.1.0，不能让 Phase 2 因预设 <code>&gt;=0.2.0</code> 自己拒绝运行。版本比较采用受限明确规则；引入 semver 依赖需另行论证。</li><li>TODO 格式高版本兼容独立决策；当前 parser 硬失败与格式规范“只读+提示”承诺冲突，必须记录 ADR。</li></ul>
+<h3>4.3 Evidence 与 Finding</h3>
+<ul><li>Evidence 尽可能包含逐字引文、行区间、文件 SHA256、Git blob OID、Snapshot 关联。缺少内容校验与 blob 绑定不得标 Verified。</li><li>行号只是定位锚点，不能单独证明证据有效；重验核对内容指纹。</li><li>Finding 生命周期：Active / Stale / Superseded / Resolved；Suppressed 为正交状态。</li><li>Resolved 只能由完整执行的后续审计证据产生；人工接受风险只能 Suppressed。</li><li>Finding 不可变，以 supersedes / superseded_by 关联；复发创建新 Finding，不复活旧记录。</li><li>Evidence 正文默认 90 天；过期不等于 Resolved。保留 hash、摘要、定位；文件 SHA256 一致可重新验证，但不自动改变 Resolved 状态。</li></ul>
+<h3>4.4 Snapshot / Ruleset / AuditRun</h3>
+<ul><li>AuditRun 记录 Snapshot、HEAD、worktree 状态、dirty paths、ruleset digest、schema/tool 版本、输入范围、触发来源、时间、exit code、规则状态和证据校验结果。</li><li>规则状态：executed / skipped / errored / partial。complete = executed + 全部 reads 成功 + 无截断 + 无依赖 skipped。</li><li>规则级 partial 与 AuditRun 级 partial 分开表达。</li><li>Ruleset Snapshot 单一权威表，按 digest 去重；AuditRun 引用；被引用者不可删除。</li><li>规则 ID 稳定，语义变化升级版本；规则删除后旧 Finding 标 Superseded。旧的无 ruleset 记录标 legacy，不与新 run 直接比较。</li><li>Snapshot 默认最近 50 条或 90 天，被引用者不清理；AuditRun、Ruleset Snapshot、Finding 历史保留。</li></ul>
+<h3>4.5 Input Manifest / 容量</h3>
+<p>固定控制输入：<code>.virgo/project.yaml</code>、<code>.virgo/acceptance.yaml</code>、<code>.virgo/roadmap.yaml</code>、<code>.virgo/sessions/**</code>、<code>TODO.md</code>、<code>TODO.archive.md</code>、审计规则配置；再合并规则声明的 reads。</p>
+<ul><li>Gitignored 默认排除；规则显式 reads 可覆盖普通 gitignore，但不能覆盖敏感文件拒绝策略。</li><li>content digest 规范必须定义路径排序、编码、缺失/排除状态和内容摘要。</li><li>超限标 partial/exit 7，不得静默截断后报告通过。</li><li>建议默认上限（均为 Proposed Default）：2,000 文件；总输入 64 MiB；单文件读取 2 MiB；Review 文件 1 MiB；Evidence Copy 单文件 512 KiB、单次 8 MiB。</li></ul>
+<h3>4.6 敏感文件与 GC</h3>
+<ul><li>默认拒绝保存 <code>.env</code>/<code>.env.*</code>（安全模板例外）、<code>.npmrc</code>、<code>.pypirc</code>、<code>.netrc</code>、<code>credentials.*</code>、<code>.ssh/**</code>、私钥、<code>*.pem</code>、<code>*.key</code>、<code>*.p12</code>、<code>*.pfx</code>、<code>*.jks</code>、<code>*.keystore</code>、<code>*.crt</code> 及高置信度云凭据、令牌、数据库凭据。</li><li>Evidence Copy 正文默认 90 天；过期只清正文，保留 hash/摘要/定位。</li><li>建议显式 <code>todo audit gc</code>，不建后台定时器；检查引用后才可清理。</li></ul>
+<h3>4.7 安全写回与 Agent Review</h3>
+<ul><li>通用 LockedRawWriter：Read → Parse → Preview Diff → Fingerprint → Lock → Revalidate → Backup → Atomic Write → Verify → Rollback。</li><li>Preview/Write 通过跨进程 fingerprint token 绑定；文件变化则拒绝写入并要求重新预览。</li><li>定义备份目录、manifest、恢复流程和 <code>.virgo/backup</code> Git 忽略策略；失败恢复原始字节，不生成伪造 History。</li><li>命令建议 <code>todo audit prompt</code> 与 <code>todo audit review &lt;review-file&gt;</code>；协议 <code>todo.audit.prompt.v1</code> / <code>todo.audit.review.v1</code>。</li><li>Review 绑定 AuditRun Snapshot 与 Ruleset；上下文变化降级 Suspected/Stale；Agent 不得直接赋 Verified/Resolved。所有写回先展示 Diff 再由用户确认。</li></ul>
+</section>
+
+<section class="s"><h2>5. Roadmap、项目类型与 TODO</h2>
+<h3>Project Type Profile</h3>
+<ul><li>项目类型不是单纯 UI 下拉字段。建立可组合 Profile，例如 Go 后端、React 前端、Rust 桌面、游戏、微服务。</li><li>Profile 声明发现器、架构检查、测试要求、构建/发布约束、Agent Skills 和验收规则；支持主类型与技术特征组合。</li><li>规则需声明适用范围、reads、依赖、执行状态、严重程度、版本和验收方式。</li><li>Agent.md / Skills 先生成提案与 Diff；“保持质量”之类无法验证的空话不算可执行规范。</li></ul>
+<h3>Roadmap</h3>
+<ul><li>综合批准目标、项目模型、Finding、Git 历史、模块依赖和现实约束生成，不得只从 Finding 列表生成。</li><li>支持多个 Workstream、无 Workstream 和模块独立演进。</li><li>Milestone 有可验证结果、依赖、范围和完成条件。</li><li>每项建议说明理由、证据、影响模块、依赖、风险、优先级和验收标准；区分事实、AI 建议、待批准决策。</li></ul>
+<h3>TODO 关联</h3>
+<ul><li>TODO.md 是任务事实源；不轻率增加 TODO token。Roadmap 通过显式映射关联任务。</li><li>默认 Task Sources 建议为 TODO.md + TODO.archive.md；Audit 使用独立 AuditContext，不改变现有 list/next 单文件行为。</li><li>Archive 任务纳入依赖完成集，避免归档任务造成永久死锁；保留 active/archived/orphan 与 done/unknown 状态。</li><li>检查跨文件任务 ID 唯一性；来源缺失、孤儿映射必须显式展示。</li></ul>
+</section>
+
+<section class="s"><h2>6. 触发、兼容与错误语义</h2>
+<table><tr><th>触发</th><th>行为</th><th>Snapshot</th></tr><tr><td>manual</td><td>用户明确发起完整审计/扫描</td><td>创建</td></tr><tr><td>session</td><td>Session Finish 后记录 End HEAD/worktree 并审计</td><td>创建</td></tr><tr><td>auto</td><td>UI 自动刷新/知识索引更新</td><td>不创建，只更新派生索引</td></tr></table>
+<ul><li>Session Begin 记录起始 HEAD；Finish 记录结束 HEAD/worktree。先写 Session，再创建包含该 Finish 的 Snapshot。Session 写失败不生成成功 Snapshot；Snapshot 失败保留 Session 并标 partial。</li><li>不升级 workspace.sqlite v4；Intelligence 独立数据库与迁移策略。</li><li>不把 Git branch/tag/PR 深度集成作为 v1 前置；复用现有 log/diff/cat-file/status。</li><li>现有 Markdown FTS5 不是代码符号索引或 RAG；不得宣称已有代码语义索引。</li><li>CLI/Serve/Desktop 错误语义统一；CLI exit 0/6/7；Serve 明确结构化错误与 422 场景；Desktop 返回可展示的结构化错误和位置。</li><li>扫描事务化；失败不得留下貌似完整的半成品。持久化 digest 用 SHA256 canonical serialization，不用不稳定默认哈希。</li></ul>
+</section>
+
+<section class="s"><h2>7. v1 范围与非目标</h2>
+<h3>v1 必须交付</h3>
+<ol><li>项目发现：类型、技术栈、结构/模块、关键文件、Git 和规范清单。</li><li>项目审计：代码/文档/计划/决策一致性检查，并可追溯证据。</li><li>项目模型：目标、模块、依赖、状态、决策、风险、来源的结构化全景图。</li><li>路线规划：目标、多个/零个 Workstream、Milestone、模块演进建议。</li><li>规范机制：Project Type Profile 扩展机制，生成 Agent 规范和验收规则提案。</li><li>持续验证基础：手动审计、Session 结束审计、变化后结论失效/重验。</li><li>人类控制：Diff、指纹复核、备份、确认和回滚。</li></ol>
+<h3>v1 不承诺</h3>
+<ul><li>理解任意大型代码库全部语义并保证无误。</li><li>自动决定产品方向、批准 Roadmap 或修改项目权威文件。</li><li>替代 GitHub/GitLab、CI/CD、Issue Tracker 或专业架构工具。</li><li>后台常驻 Agent、自主定时修改、自动 commit/push/deploy。</li><li>一次支持所有语言和项目类型；先建立 Profile 机制，再选择首批可验证类型。</li></ul>
+</section>
+
+<section class="s"><h2>8. Phase 0：本轮 Agent 执行任务</h2>
+<div class="call"><b>唯一目标：</b>将现有只读核对结论与本方案收敛为 8 份相互一致的正式设计文档。只落文档，不实施代码。</div>
+<h3>执行前</h3>
+<ol><li>确认仓库根目录、当前分支和工作区状态；不覆盖用户已有修改。</li><li>检查现有 Project Intelligence 方案、Q1–Q47 核对资料、已有 ADR 和文档目录。</li><li>以当前仓库核实路径、类型名、命令、版本、Schema 和调用链；本任务书不是代码事实来源。</li><li>技术事实以当前代码为准；产品目标以用户确认的最初构想为最高约束。冲突写 ADR，不得静默取舍。</li><li>不重复运行构建、测试或二进制。</li></ol>
+<h3>必须创建/更新的 8 份文档</h3>
+<table><tr><th>文档</th><th>内容范围</th></tr>
+<tr><td><code>project-intelligence-architecture.md</code></td><td>产品定位、能力闭环、分层、数据流、边界、v1 范围。</td></tr>
+<tr><td><code>project-intelligence-data-model.md</code></td><td>Project Graph/DAG、Goal、Decision、Module、Dependency、Workstream、Milestone、Task Mapping、Finding、Evidence、Snapshot、AuditRun、Ruleset、Provenance 和生命周期。</td></tr>
+<tr><td><code>project-intelligence-rule-spec.md</code></td><td>规则格式、Project Type Profile、优先级、schema/tool 兼容、reads/dependencies/scope、enforcement、执行状态、版本和错误语义。</td></tr>
+<tr><td><code>project-intelligence-evidence-spec.md</code></td><td>证据等级、内容指纹、引文、行区间、blob OID、敏感文件、Evidence Copy 保留/重验、Finding 生命周期。</td></tr>
+<tr><td><code>project-intelligence-audit-spec.md</code></td><td>AuditContext、Input Manifest、触发策略、Snapshot/AuditRun、规则状态、增量/全量回退、CLI/Serve/Desktop 错误语义、容量。</td></tr>
+<tr><td><code>project-intelligence-migration-plan.md</code></td><td>渐进迁移、兼容、独立 SQLite、CLI/API/UI 接入顺序、迁移/回滚原则、禁止事项。</td></tr>
+<tr><td><code>project-intelligence-test-plan.md</code></td><td>单元/集成/契约/回归/兼容/安全/故障注入测试；退出码、并发写入、回滚、部分失败、增量等价全量。</td></tr>
+<tr><td><code>project-intelligence-adr.md</code></td><td>已确认决策、建议默认、未决问题、被否决方案、技术冲突、理由、影响和待用户批准项。</td></tr></table>
+<h3>文档写作规则</h3>
+<ul><li>8 份文档互相引用；术语、枚举、退出码、容量、路径、优先级一致。</li><li>每项决策标记 Confirmed / Proposed Default / Open / Deferred。未确认容量不能冒充用户已批准。</li><li>每个字段说明用途、来源、权威性、派生性、生命周期和删除规则。</li><li>每条规则说明适用范围、输入、输出、失败语义、阻断行为和测试方式。</li><li>代码事实必须附仓库路径/符号/行号或既有证据；不能核实就标待核实。</li><li>解释基础设施决策如何服务项目理解与演进，防止产品退化为纯 Audit。</li></ul>
+<h3>建议默认值（均标 Proposed Default）</h3>
+<table><tr><th>项</th><th>建议值</th></tr><tr><td>Manifest 文件数</td><td>2,000</td></tr><tr><td>Manifest 总输入</td><td>64 MiB</td></tr><tr><td>单文件读取</td><td>2 MiB</td></tr><tr><td>Review 文件</td><td>1 MiB</td></tr><tr><td>Evidence Copy 单文件 / 单次</td><td>512 KiB / 8 MiB</td></tr><tr><td>Evidence Copy 正文</td><td>90 天</td></tr><tr><td>Snapshot</td><td>50 条或 90 天，被引用不清理</td></tr><tr><td>GC</td><td>显式 todo audit gc，不建定时器</td></tr></table>
+<p>发现与仓库限制冲突时，记录证据和建议，不得擅自把建议改写成已确认决策。</p>
+<h3>Phase 0 验收</h3>
+<ul><li>8 份文档创建/更新完成，路径明确。</li><li>完整覆盖 Discovery → Audit → Modeling → Roadmap → Standards/Alignment → Continuous Verification。</li><li>明确 Project Model 不等于 Finding 集合，产品不等于 Audit 工具。</li><li>支持多主线、无主线、模块独立演进。</li><li>代码、批准意图、计划、验证、Git 历史的证据职责清晰。</li><li>TODO.md 仍为任务事实源；Roadmap 通过映射关联任务。</li><li>Acceptance/Evidence/Snapshot/Finding/Ruleset/AuditRun 跨文档一致。</li><li>未决事项显式列出；代码事实可追溯；无法核实处标记待核实。</li><li>未触碰任何禁止文件，未执行代码/数据库操作，未 commit/push/deploy。</li></ul>
+</section>
+
+<section class="s"><h2>9. Phase 1：等待单独授权的未来顺序</h2>
+<p>以下只是路线，不是本轮授权。Phase 0 完成后必须停止。</p>
+<ol><li><b>1A 数据与契约：</b>独立 intelligence.sqlite、schema/version、项目身份关联、canonical digest、事务和备份。</li><li><b>1B Discovery 与 Evidence：</b>输入清单、首批 Type Profile、证据采集、敏感信息过滤、Snapshot。</li><li><b>1C Audit Engine：</b>规则执行、Finding 生命周期、AuditRun、规则版本、退出码与部分失败。</li><li><b>1D Project Model：</b>建立 Goal/Decision/Module/Dependency/Status/Provenance DAG，正向事实与 Finding 分离。</li><li><b>1E Roadmap：</b>多/零 Workstream、Milestone、模块演进、TODO 映射提案。</li><li><b>1F Standards & Alignment：</b>项目类型规范、Agent.md/Skills/验收规则提案、Prompt/Review。</li><li><b>1G UI 与持续验证：</b>全景、审计差异、模型关系、路线规划、规范对齐、历史与触发。</li></ol>
+<div class="call warn"><b>阶段门禁：</b>每个子阶段先提交设计变更说明与影响范围，等待用户批准后再实施；完成后报告文件级变更、测试证据、限制和下一步。不得自动跨阶段。</div>
+</section>
+
+<section class="s"><h2>10. 可直接交给 Agent 的执行提示词</h2>
+<pre>你是本仓库的资深架构审查与技术文档 Agent。执行 Project Intelligence v1 Phase 0。
+
+最高级目标：
+Project Intelligence 必须实现“让 AI 真正理解一个软件项目，并持续帮助它正确地发展”。能力闭环为 Discovery → Audit → Modeling → Roadmap → Project Standards / Agent Alignment → Continuous Verification。
+它不是普通扫描器、只有 Finding 的审计工具、Roadmap/ToDo 替代品或 Agent Runtime。Acceptance、Evidence、Snapshot、Finding、Ruleset、AuditRun 只是可信项目理解的基础设施。
+
+执行：
+1. 检查仓库状态、现有方案、Q1–Q47 核对资料和 ADR。只读，不覆盖用户工作区修改。
+2. 以当前代码核实实现事实；以用户确认的产品目标约束设计。事实和目标设计分开。
+3. 创建/更新八份文档：
+   project-intelligence-architecture.md
+   project-intelligence-data-model.md
+   project-intelligence-rule-spec.md
+   project-intelligence-evidence-spec.md
+   project-intelligence-audit-spec.md
+   project-intelligence-migration-plan.md
+   project-intelligence-test-plan.md
+   project-intelligence-adr.md
+4. 覆盖本任务书产品目标、模型、技术决策、边界和验收标准。
+5. 决策标记 Confirmed / Proposed Default / Open / Deferred；未确认值不能冒充用户批准。
+6. 无法核实的事实标待核实；不得编造路径、符号、测试结果或实现状态。
+7. 仅做文档一致性和 diff 检查，不运行构建、测试或二进制。
+
+严格禁止：
+- 修改业务代码、配置、数据库、TODO.md、TODO.archive.md、.virgo/project.yaml 或其他项目权威文件。
+- 创建数据库、执行迁移、运行构建/测试/二进制。
+- 安装依赖、升级工具、改 CI、改 Git hooks。
+- commit、push、deploy。
+- 未经批准进入 Phase 1。
+
+停止条件：
+若产品目标与技术决策存在实质冲突、资料无法定位、或写入会覆盖用户修改，停止相关写入并报告，不扩大范围。
+
+最终报告必须包含：
+八份文档路径与摘要；代码事实核对证据；四类决策清单；跨文档一致性检查；未解决风险；实际修改文件清单；明确声明禁止事项均未执行；等待用户批准 Phase 1。</pre>
+</section>
+
+<section class="s"><h2>11. 最终交付报告格式与总验收</h2>
+<ol><li>执行结论：完成 / 部分完成 / 阻塞。</li><li>8 份文档路径、摘要与引用关系。</li><li>核实的代码事实及路径/符号/行号。</li><li>Confirmed、Proposed Default、Open、Deferred 决策表。</li><li>跨文档一致性：术语、状态、规则优先级、退出码、容量、生命周期。</li><li>未解决问题与需用户选择事项。</li><li>修改文件清单与 diff 摘要。</li><li>明确声明未修改代码/配置/数据库/项目权威文件，未运行构建/测试/二进制，未 commit/push/deploy。</li><li>等待用户明确批准 Phase 1。</li></ol>
+<hr>
+<p><b>最终验收问题：</b>只看这八份文档，开发者能否明确知道如何理解项目、形成全景图、解释项目演进、规划未来，并把项目类型规范变成可执行 Agent 规则？如果不能，即使 Audit、Evidence、Snapshot 设计完整，Phase 0 仍不合格。</p>
+<p class="small">版本：Project Intelligence v1 Final Decision / Phase 0 Execution Brief。本文档是 Agent 执行指引，不构成后续代码实施授权。</p>
+</section></main></body></html>

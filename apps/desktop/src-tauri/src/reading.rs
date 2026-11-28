@@ -7,11 +7,11 @@ use crate::sync;
 use crate::workspace::WorkspaceState;
 use serde::{Deserialize, Serialize};
 use std::sync::{Condvar, Mutex, OnceLock};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use todo_core::Capture;
 use todo_core::{
     ReadingAnnotation, ReadingAnnotationInput, ReadingArticle, ReadingArticleDetail,
-    ReadingExportFormat, ReadingStore,
+    ReadingExportFormat, ReadingStore, WechatLinkMeta,
 };
 
 /// `TODO_READING_STORE` overrides the global directory so tests and the
@@ -150,6 +150,107 @@ fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
         release_slot();
         let _ = app.emit("reading://parsed", payload);
     });
+}
+
+/// 「在 Virgo 打开」分享入口的待处理载荷：Rust 已把文章入列，这篇挂在这里等
+/// 前端取走并直接打开。冷启动时深链事件可能先于前端监听器到达（Tauri 事件
+/// 不缓存），所以除了广播事件还要留一个可查询的槽。
+#[derive(Clone, Serialize)]
+pub struct ShareOpenPayload {
+    pub id: Option<String>,
+    pub url: String,
+    pub error: Option<String>,
+}
+
+static PENDING_SHARE_OPEN: OnceLock<Mutex<Option<ShareOpenPayload>>> = OnceLock::new();
+
+/// 分享深链的两个入口（决策⑨后的账号级分享）：
+/// `virgo://reading/open?url=…` → 入列并直接打开这篇；
+/// `virgo://reading/save?url=…` → 仅入列（保存到 Virgo，列表里随后可见）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShareAction {
+    Open,
+    Save,
+}
+
+/// 解析分享深链，返回动作与目标链接；不是本入口的深链返回 None。
+/// （纯函数，单测直接喂样例。）
+fn share_deep_link(url: &str) -> Option<(ShareAction, String)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.host_str() != Some("reading") {
+        return None;
+    }
+    let action = match parsed.path() {
+        "/open" => ShareAction::Open,
+        "/save" => ShareAction::Save,
+        _ => return None,
+    };
+    let target = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "url")
+        .map(|(_, value)| value.into_owned())?;
+    Some((action, target))
+}
+
+/// ShareReceiverActivity 的两个分享入口（virgo://reading/open|save?url=…）：
+/// 链接秒回入列（同链去重）+ 后台解析——保存与打开共用同一条本地管线，
+/// 推送到 todo-sync 由已登录的自动对账接管，Kotlin 端不再直连服务器。
+/// open 模式额外广播 `reading://share-open`（前端切收件箱并打开这篇），
+/// save 模式靠 `reading://parsed` 事件刷新列表。返回 false 表示不是本入口。
+pub fn handle_share_open(app: &AppHandle, url: &str) -> bool {
+    let Some((action, target)) = share_deep_link(url) else {
+        return false;
+    };
+    let payload = match app.try_state::<ReadingState>() {
+        Some(state) => match state.store() {
+            Ok(store) => match store.add_pending(&target) {
+                Ok(detail) => {
+                    if detail.article.parse_status == "pending" {
+                        spawn_parse(app.clone(), store.clone(), detail.article.id.clone());
+                    }
+                    ShareOpenPayload {
+                        id: Some(detail.article.id),
+                        url: detail.article.url,
+                        error: None,
+                    }
+                }
+                Err(error) => ShareOpenPayload {
+                    id: None,
+                    url: target.clone(),
+                    error: Some(error.to_string()),
+                },
+            },
+            Err(error) => ShareOpenPayload {
+                id: None,
+                url: target.clone(),
+                error: Some(error),
+            },
+        },
+        None => ShareOpenPayload {
+            id: None,
+            url: target.clone(),
+            error: Some("阅读库不可用：无法确定用户主目录".into()),
+        },
+    };
+    if let Some(error) = &payload.error {
+        eprintln!("share open failed: {error} ({})", payload.url);
+    }
+    if action == ShareAction::Open {
+        let slot = PENDING_SHARE_OPEN.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(payload.clone());
+        }
+        let _ = app.emit("reading://share-open", payload);
+    }
+    true
+}
+
+/// 挂载后取走待处理的分享载荷（没有返回 None）。与事件二选一命中：热启动走
+/// 事件，冷启动走这条兜底。
+#[tauri::command]
+pub fn reading_take_share_open() -> Option<ShareOpenPayload> {
+    let slot = PENDING_SHARE_OPEN.get_or_init(|| Mutex::new(None));
+    slot.lock().ok()?.take()
 }
 
 /// 读取系统剪贴板纯文本。Android 只允许前台应用读剪贴板（我们正好在前台），
@@ -412,6 +513,16 @@ pub async fn reading_refetch(
         .map_err(|error| error.to_string())
 }
 
+/// 点正文里的微信文章内链时，先解析出「公众号名 + 标题」给确认弹窗展示。
+/// 只读不落库；抓取走阻塞池，避免卡住 UI 线程。
+#[tauri::command]
+pub async fn reading_resolve_wechat_link(url: String) -> Result<WechatLinkMeta, String> {
+    tauri::async_runtime::spawn_blocking(move || todo_core::resolve_wechat_link(&url))
+        .await
+        .map_err(|error| format!("解析任务中断：{error}"))?
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub fn reading_link_project(
     state: State<'_, ReadingState>,
@@ -513,6 +624,101 @@ pub async fn reading_export_article(
         .await
         .map_err(|error| format!("另存为任务中断：{error}"))?
         .map_err(|error| error.to_string())
+}
+
+/// Android 另存为：不弹 Tauri 目录选择器。Kotlin 侧先让用户选「下载目录」或
+/// 「其他目录」，导出仍写进应用私有暂存目录（正文 + img/），再由插件发布到
+/// MediaStore 下载集合或 SAF 树，最后清掉暂存目录。
+#[derive(Debug, Clone, Serialize)]
+pub struct MobileExportResult {
+    pub path: String,
+    pub dir: String,
+    pub images: u32,
+    pub uri: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+fn export_staging_dir() -> Result<std::path::PathBuf, String> {
+    let base = crate::mobile_data_dir().ok_or_else(|| "无法确定应用数据目录".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let dir = base
+        .join("exports-staging")
+        .join(format!("{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建导出暂存目录失败：{error}"))?;
+    Ok(dir)
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn reading_export_article_mobile(
+    state: State<'_, ReadingState>,
+    id: String,
+    format: ReadingExportFormat,
+    prefix: Option<String>,
+    suffix: Option<String>,
+) -> Result<MobileExportResult, String> {
+    let target = crate::uri::choose_export_target()
+        .await?
+        .ok_or_else(|| "已取消保存".to_string())?;
+    let store = state.store()?;
+    let naming = todo_core::ReadingExportNaming {
+        prefix: prefix.unwrap_or_default(),
+        suffix: suffix.unwrap_or_default(),
+    };
+    let staging = export_staging_dir()?;
+    let export_dir = staging.join("bundle");
+    let outcome = async {
+        let exported = tauri::async_runtime::spawn_blocking(move || {
+            store.export_article(&id, format, &export_dir, &naming)
+        })
+        .await
+        .map_err(|error| format!("另存为任务中断：{error}"))?
+        .map_err(|error| error.to_string())?;
+        let published = match target {
+            crate::uri::ExportTarget::Downloads => {
+                crate::uri::publish_download(&exported.dir, "Virgo").await?
+            }
+            crate::uri::ExportTarget::Tree { uri, .. } => {
+                crate::uri::publish_tree(&uri, &exported.dir).await?
+            }
+        };
+        Ok::<MobileExportResult, String>(MobileExportResult {
+            path: published.path,
+            dir: published.dir,
+            images: exported.images,
+            uri: published.uri,
+        })
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&staging);
+    outcome
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub async fn reading_export_article_mobile(
+    _state: State<'_, ReadingState>,
+    _id: String,
+    _format: ReadingExportFormat,
+    _prefix: Option<String>,
+    _suffix: Option<String>,
+) -> Result<MobileExportResult, String> {
+    Err("另存到手机下载目录只在 Android 上可用".to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn reading_open_exported_mobile(uri: String) -> Result<(), String> {
+    crate::uri::open_document(&uri).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub async fn reading_open_exported_mobile(_uri: String) -> Result<(), String> {
+    Err("打开手机文件只在 Android 上可用".to_string())
 }
 
 /// 全量对账：本地阅读库 ↔ todo-sync 服务器。网络往返阻塞，走 blocking pool。
@@ -635,4 +841,31 @@ pub fn migrate_capture_inbox_at(
     ));
     std::fs::rename(path, &archived).map_err(|error| format!("迁移后改名失败：{error}"))?;
     Ok((items.len(), archived.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_deep_link_parses_open_and_save() {
+        // 打开入口（「在 Virgo 打开」）：query 里带分享的链接。
+        let (action, target) =
+            share_deep_link("virgo://reading/open?url=https%3A%2F%2Fmp.weixin.qq.com%2Fs%2Fabc")
+                .unwrap();
+        assert_eq!(action, ShareAction::Open);
+        assert_eq!(target, "https://mp.weixin.qq.com/s/abc");
+        // 保存入口（「保存到 Virgo」）。
+        let (action, target) = share_deep_link(
+            "virgo://reading/save?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1%26c%3D2",
+        )
+        .unwrap();
+        assert_eq!(action, ShareAction::Save);
+        assert_eq!(target, "https://example.com/a?b=1&c=2");
+        // 非 reading 宿主 / 未知路径 / 缺 url 参数 / 非 URL 都不是本入口。
+        assert!(share_deep_link("virgo://auth?ticket=x").is_none());
+        assert!(share_deep_link("virgo://reading/other?url=x").is_none());
+        assert!(share_deep_link("virgo://reading/open").is_none());
+        assert!(share_deep_link("not a url").is_none());
+    }
 }

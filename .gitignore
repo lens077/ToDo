@@ -22,6 +22,8 @@
 
 # Local runtime state
 .env
+# Raw-writer backups are local recovery artifacts, not project content
+/.virgo/backup/
 .env.*
 !.env.example
 *.db

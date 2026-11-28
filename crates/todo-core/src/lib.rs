@@ -10,6 +10,7 @@ mod error;
 mod heading_priority;
 mod history;
 mod id;
+mod intelligence;
 mod knowledge;
 mod llm;
 mod lock;
@@ -50,6 +51,29 @@ pub use history::{
     STATE_DIR,
 };
 pub use id::{generate_task_id, DEFAULT_ID_LENGTH};
+pub use intelligence::{
+    build_review_prompt, build_snapshot, build_standards_bundle, canonical_digest,
+    capture_evidence, capture_manifest, create_proposal, get_snapshot, insert_snapshot,
+    is_sensitive_relative_path, list_proposals, list_snapshots, load_model, load_profile,
+    load_roadmap, model_node_id, parse_review_file, parse_review_text, parse_review_text_for_run,
+    save_model, set_proposal_status, sha256_file, sha256_hex, AcceptanceRuleProposal, AppliesTo,
+    AuditEngine, AuditFinding, AuditInput, AuditOutcome, AuditRule, AuditRunState, Authority,
+    DerivedFrom, EdgeKind, EvidenceCandidate, EvidenceLimits, FindingDraft, InputManifest,
+    InputManifestEntry, IntelligenceProject, IntelligenceStore, LockedRawWriter, ManifestLimits,
+    Milestone, MilestoneStatus, ModelConfidence, ModelEdge, ModelGraph, ModelNode, ModuleEvolution,
+    ModuleState, NodeKind, NodeStatus, ProjectKind, ProposalStatus, RawCommit, RawPreview,
+    ReviewCitation, ReviewClaim, ReviewDocument, ReviewStance, Roadmap, RoadmapProposal,
+    RuleEvaluation, RuleExecutionState, RuleSpec, RuleStateRecord, Ruleset, ScanState, Severity,
+    SnapshotDraft, SnapshotRecord, SnapshotTrigger, SourceRef, StandardProposal, StandardsBundle,
+    TodoMapping, TypeProfile, Workstream, WorkstreamStatus, INTELLIGENCE_DB_FILE,
+    INTELLIGENCE_SCHEMA_VERSION, REVIEW_MAX_BYTES, REVIEW_MAX_CLAIMS, REVIEW_MAX_QUOTE_BYTES,
+    ROADMAP_PATH, ROADMAP_SCHEMA_VERSION, RULESET_MANIFEST_VERSION, SNAPSHOT_SCHEMA_VERSION,
+};
+pub use intelligence::{
+    gc_all, gc_evidence_copies, gc_snapshots, get_audit_run, list_audit_runs, list_findings,
+    run_audit_at, run_audit_context, AuditContext, AuditExecution, AuditGcReport, AuditRunDetail,
+    AuditRunSummary, AuditScope, AuditTrigger, EvidenceGcReport, GcReport, DEFAULT_TASK_SOURCES,
+};
 pub use knowledge::{
     render_markdown, KnowledgeDocument, KnowledgeDocumentContent, KnowledgeScanReport,
     KnowledgeSearchHit, LOGICAL_TYPES,
@@ -72,10 +96,10 @@ pub use prompt::{
     RejectedVerdict, Verdict, ALIGNMENT_PROMPT,
 };
 pub use reading::{
-    reading_stats, ImageProxyConfig, ProofSigner, ProxyProof, ReadingAnnotation,
-    ReadingAnnotationInput, ReadingArticle, ReadingArticleDetail, ReadingContext,
-    ReadingContextInput, ReadingExportFormat, ReadingExportNaming, ReadingExportResult,
-    ReadingLink, ReadingStore,
+    is_wechat_content_link, normalize_wechat_link, reading_stats, resolve_wechat_link,
+    ImageProxyConfig, ProofSigner, ProxyProof, ReadingAnnotation, ReadingAnnotationInput,
+    ReadingArticle, ReadingArticleDetail, ReadingContext, ReadingContextInput, ReadingExportFormat,
+    ReadingExportNaming, ReadingExportResult, ReadingLink, ReadingStore, WechatLinkMeta,
 };
 pub use reconcile::*;
 pub use scan::{import_text, scan, CodeComment, LooseCheckbox, ScanOptions, ScanReport, ScanStats};

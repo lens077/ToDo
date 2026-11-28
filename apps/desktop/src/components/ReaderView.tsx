@@ -20,8 +20,10 @@ import { Icon } from './Icon';
 import { ImageLightbox } from './ImageLightbox';
 import { SubViewHeader } from './SubViewHeader';
 import { useAppSettings } from '../lib/appSettings';
-import { linkifyBareUrls } from '../lib/links';
+import { isWechatArticleHref, linkifyBareUrls, markWechatArticleLinks, wechatArticleHrefUrl } from '../lib/links';
 import { useLinkMenu } from '../lib/linkMenu';
+import { isAndroidRuntime } from '../lib/platform';
+import { WechatLinkDialog } from './WechatLinkDialog';
 
 interface ReaderViewProps {
   detail: ReadingArticleDetail;
@@ -271,6 +273,8 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
     if (!body || !pane) return undefined;
     body.innerHTML = resolveImageSources(detail.content_html, detail.image_dir);
     linkifyBareUrls(body);
+    // 微信文章内链打标：CSS 据此加书本图标，点击也走确认弹窗而不是外链菜单。
+    markWechatArticleLinks(body);
     const blocks = numberBlocks(body);
     blocksRef.current = blocks;
 
@@ -514,6 +518,8 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
   };
 
   const articleLinks = useLinkMenu();
+  // 待确认的微信文章内链（归一化后的绝对地址）；null 表示弹窗关闭。
+  const [wxLink, setWxLink] = React.useState<string | null>(null);
 
   const handleArticleLink = (event: React.MouseEvent<HTMLDivElement>) => {
     // 正文图片点击 → 全屏放大（A′ 验收：竖屏看正文截图太小）。图片在链接内时
@@ -526,8 +532,21 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
     }
     const target = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
     if (!target || !bodyRef.current?.contains(target)) return;
-    const href = target.href;
-    if (!/^https?:\/\//i.test(href)) {
+    // 微信文章内链（含旧版相对链接）：桌面弹「即将打开公众号 X 的内容」确认
+    // 窗；Android 退化到直接系统浏览器打开（决策⑨：微信风控让真机抓取与
+    // 后台解析不可靠，不做对抗）。必须读原始属性而不是 target.href，相对
+    // 链接会被 WebView 解析成应用 origin。
+    const rawHref = target.getAttribute('href') ?? '';
+    if (isWechatArticleHref(rawHref)) {
+      event.preventDefault();
+      if (isAndroidRuntime()) {
+        void desktop.openExternal(wechatArticleHrefUrl(rawHref));
+        return;
+      }
+      setWxLink(wechatArticleHrefUrl(rawHref));
+      return;
+    }
+    if (!/^https?:\/\//i.test(target.href)) {
       event.preventDefault();
       return;
     }
@@ -700,6 +719,7 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
         </button>
       )}
       {articleLinks.node}
+      {wxLink && <WechatLinkDialog url={wxLink} model={model} onClose={() => setWxLink(null)} />}
     </section>
   );
 }

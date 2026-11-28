@@ -102,6 +102,20 @@ pub enum Error {
     WorkspaceInvalid(String),
     #[error("路径已被其他项目注册: {0}")]
     WorkspacePathAlreadyRegistered(String),
+    #[error(
+        "intelligence database schema v{stored} is newer than this build (v{current}): {path}"
+    )]
+    IntelligenceSchema {
+        path: PathBuf,
+        stored: i64,
+        current: i64,
+    },
+    #[error("raw-write preview fingerprint changed for {path}; re-run the preview")]
+    RawPreviewMismatch { path: PathBuf },
+    #[error("raw-write verification failed for {path}; original content was restored")]
+    RawWriteVerification { path: PathBuf },
+    #[error("raw-write backup `{id}` was not found")]
+    RawBackupMissing { id: String },
 }
 
 impl Error {

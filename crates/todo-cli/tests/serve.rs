@@ -421,3 +421,18 @@ async fn body_endpoint_rewrites_the_markdown_text_and_records_history() {
     let (_, history) = get(&format!("{base}/history")).await;
     assert_eq!(json(&history)[0]["op"], "board-edit");
 }
+
+#[tokio::test]
+async fn intelligence_standards_are_reachable_without_writing_agents_md() {
+    let dir = fixture();
+    let before = std::fs::read_dir(dir.path()).unwrap().count();
+    let base = start(dir.path(), false).await;
+
+    let (status, body) = get(&format!("{base}/intelligence/standards")).await;
+    assert_eq!(status, 200, "{body}");
+    let value = json(&body);
+    assert_eq!(value["profile"]["kind"], "other");
+    assert_eq!(value["agents_md"]["target_path"], "AGENTS.md");
+    assert!(!dir.path().join("AGENTS.md").exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+}

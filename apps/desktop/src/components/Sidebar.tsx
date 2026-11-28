@@ -32,6 +32,7 @@ export const navItems: Array<{ id: MainView; label: string; icon: IconName }> = 
   { id: 'quadrant', label: '象限', icon: 'grid' },
   { id: 'ai', label: 'AI', icon: 'sparkle' },
   { id: 'review', label: '扫描与历史', icon: 'folder' },
+  { id: 'intelligence', label: '智能审计', icon: 'sparkle' },
   { id: 'contract', label: '规范', icon: 'settings' },
 ];
 

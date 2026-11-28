@@ -90,3 +90,39 @@ export function linkifyBareUrls(root: HTMLElement): number {
   }
   return wrapped;
 }
+
+// ── 微信文章内链 ──────────────────────────────────────────────────────────────
+// 正文里点到的公众号内容（mp.weixin.qq.com/s/xxx 短链、/s?__biz=... 长链）。
+// 这类链接值得单独对待：点击先弹「即将打开公众号 X 的内容」确认弹窗，
+// 展示样式仿微信客户端，用书本图标前缀，与普通外链区分开。
+
+const WECHAT_ARTICLE_HREF = /^https?:\/\/mp\.weixin\.qq\.com\/s(?:[/?#]|$)/i;
+/** 旧版正文偶见相对内链（/s?__biz=...）：应用内渲染时会被解析成应用自身 origin。 */
+const WECHAT_ARTICLE_RELATIVE = /^\/s(?:[/?#]|$)/;
+
+/** 链接是否指向微信平台内的文章。 */
+export function isWechatArticleHref(href: string): boolean {
+  return WECHAT_ARTICLE_HREF.test(href.trim()) || WECHAT_ARTICLE_RELATIVE.test(href.trim());
+}
+
+/** 内链的可打开形式：相对链接补上微信域名，其余原样返回。 */
+export function wechatArticleHrefUrl(href: string): string {
+  const trimmed = href.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://mp.weixin.qq.com${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+}
+
+/**
+ * 给已渲染正文里的微信文章内链打上 `data-wx-article` 标记，CSS 据此加书本
+ * 图标并换点击行为。返回打标数量，仅供测试/调试。
+ */
+export function markWechatArticleLinks(root: HTMLElement): number {
+  let marked = 0;
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    if (isWechatArticleHref(anchor.getAttribute('href') ?? '')) {
+      anchor.setAttribute('data-wx-article', '');
+      marked += 1;
+    }
+  }
+  return marked;
+}

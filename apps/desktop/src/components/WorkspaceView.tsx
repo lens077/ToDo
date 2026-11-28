@@ -8,6 +8,7 @@
  */
 import * as React from 'react';
 import { workspace, type WorkspaceSummary } from '../lib/workspace';
+import { isAndroidRuntime } from '../lib/platform';
 import { Icon } from './Icon';
 import { ProjectDetailPanel } from './ProjectDetailPanel';
 
@@ -129,6 +130,11 @@ export function WorkspaceView({ onOpenProject, openProjectPath }: WorkspaceViewP
           />
           <button className="button-primary" type="submit" disabled={!newName.trim()}>创建</button>
         </form>
+      )}
+      {isAndroidRuntime() && (
+        <p className="ws-hint">
+          Android：所选目录会复制到应用内作为项目副本；编辑只保存在手机上，不回写原目录（原目录后续改动也不会自动同步）。
+        </p>
       )}
       {error && <p className="ai-notice" role="alert">{error}</p>}
       {items.map((item) => (

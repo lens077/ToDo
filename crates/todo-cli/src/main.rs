@@ -195,6 +195,20 @@ enum Command {
         #[command(subcommand)]
         command: AiCommand,
     },
+    /// Run and inspect Project Intelligence audits (shared AuditContext).
+    Audit {
+        /// Project root. Defaults to the current directory.
+        #[arg(long, global = true)]
+        root: Option<PathBuf>,
+        /// Force a full audit.
+        #[arg(long, conflicts_with = "incremental")]
+        full: bool,
+        /// Request incremental scope (1G currently executes a full-equivalent audit).
+        #[arg(long)]
+        incremental: bool,
+        #[command(subcommand)]
+        command: Option<AuditCommand>,
+    },
     /// List restore points recorded before each write.
     History {
         #[arg(long, default_value_t = 20)]
@@ -272,6 +286,37 @@ enum Command {
         /// Directory of built Web UI assets to serve at `/`.
         #[arg(long)]
         web_root: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuditCommand {
+    /// List persisted audit runs.
+    History {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one audit run, its rule states, and findings.
+    Show { run_id: String },
+    /// Print the built-in ruleset.
+    Rules,
+    /// Print a review prompt for the latest (or given) audit run.
+    Prompt {
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Validate an external review file against a run. Never writes findings.
+    Review {
+        file: PathBuf,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Garbage-collect unreferenced snapshots.
+    Gc {
+        #[arg(long, default_value_t = 50)]
+        keep: u32,
+        #[arg(long, default_value_t = 90)]
+        days: i64,
     },
 }
 
@@ -677,6 +722,22 @@ fn run(cli: &Cli) -> Result<u8, Error> {
         Command::Hooks { command } => run_hooks(cli, command),
         // Global store: must work in any directory, TODO.md or not.
         Command::Ai { command } => run_ai(cli, command),
+        Command::Audit {
+            root,
+            full,
+            incremental,
+            command,
+        } => run_audit_cmd(
+            cli,
+            root.as_deref(),
+            if *full {
+                todo_core::AuditScope::Full
+            } else {
+                let _ = incremental;
+                todo_core::AuditScope::Incremental
+            },
+            command.as_ref(),
+        ),
         Command::History { limit, prune_to } => history_list(cli, &path, *limit, *prune_to),
         Command::Diff { version } => show_diff(cli, &path, *version),
         Command::Restore { version, yes } => restore(cli, &path, *version, *yes),
@@ -2561,6 +2622,225 @@ fn project_restore_last(cli: &Cli, root: &Path) -> Result<u8, Error> {
     Ok(0)
 }
 
+// ── Project Intelligence audit commands ─────────────────────────────────────
+
+fn run_audit_cmd(
+    cli: &Cli,
+    root: Option<&Path>,
+    scope: todo_core::AuditScope,
+    command: Option<&AuditCommand>,
+) -> Result<u8, Error> {
+    let root = root.unwrap_or_else(|| Path::new("."));
+    let store = todo_core::IntelligenceStore::global()?;
+    match command {
+        None => {
+            let context = todo_core::AuditContext::for_root(root)
+                .with_scope(scope)
+                .with_trigger(todo_core::AuditTrigger::Manual);
+            let execution = todo_core::run_audit_context(&store, &context)?;
+            let exit = execution.outcome.exit_code as u8;
+            emit(cli, "todo.audit.v1", &execution, |execution| {
+                let mut text = format!(
+                    "audit {} {} exit={} findings={} snapshot={}",
+                    execution.outcome.run_id,
+                    execution.outcome.state.as_str(),
+                    execution.outcome.exit_code,
+                    execution.outcome.findings.len(),
+                    execution.snapshot.id
+                );
+                for finding in &execution.outcome.findings {
+                    text.push_str(&format!(
+                        "\n  {} [{}] {}",
+                        finding.rule_id,
+                        finding.severity.as_str(),
+                        finding.message
+                    ));
+                }
+                for state in &execution.outcome.rule_states {
+                    if !state.complete {
+                        text.push_str(&format!("\n  rule {} is not complete", state.rule_id));
+                    }
+                }
+                text
+            });
+            Ok(exit)
+        }
+        Some(AuditCommand::History { limit }) => {
+            store.open()?;
+            let project = todo_core::IntelligenceProject::discover(root)?;
+            let runs = todo_core::list_audit_runs(&store, &project.project_key, *limit as u32)?;
+            emit(cli, "todo.audit-history.v1", &runs, |runs| {
+                if runs.is_empty() {
+                    return "没有审计历史。".to_string();
+                }
+                runs.iter()
+                    .map(|run| {
+                        format!(
+                            "{}  {}  {}  findings={}  {}/{}",
+                            run.id,
+                            run.state,
+                            run.scope,
+                            run.findings_count,
+                            run.trigger,
+                            run.started_at
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            Ok(0)
+        }
+        Some(AuditCommand::Show { run_id }) => {
+            store.open()?;
+            let detail = todo_core::get_audit_run(&store, run_id)?
+                .ok_or_else(|| Error::InvalidAlignment(format!("unknown audit run `{run_id}`")))?;
+            emit(cli, "todo.audit-show.v1", &detail, |detail| {
+                let mut text = format!(
+                    "{}  {}  exit={}  findings={}  snapshot={}",
+                    detail.run.id,
+                    detail.run.state,
+                    detail
+                        .run
+                        .exit_code
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    detail.run.findings_count,
+                    detail.run.snapshot_id
+                );
+                for finding in &detail.findings {
+                    text.push_str(&format!(
+                        "\n  {} [{}] {} ({})",
+                        finding.rule_id,
+                        finding.severity.as_str(),
+                        finding.message,
+                        finding.status
+                    ));
+                }
+                for reason in &detail.run.partial_reasons {
+                    text.push_str(&format!("\n  partial: {reason}"));
+                }
+                text
+            });
+            Ok(0)
+        }
+        Some(AuditCommand::Rules) => {
+            let specs = todo_core::AuditEngine::builtin().specs();
+            emit(cli, "todo.audit-rules.v1", &specs, |specs| {
+                specs
+                    .iter()
+                    .map(|spec| {
+                        format!(
+                            "{}  {}  {}  reads={}",
+                            spec.id,
+                            spec.severity.as_str(),
+                            spec.title,
+                            spec.reads.join(", ")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            Ok(0)
+        }
+        Some(AuditCommand::Prompt { run }) => {
+            store.open()?;
+            let detail = latest_or_run(&store, root, run.as_deref())?;
+            let profile = todo_core::load_profile(root)?;
+            let prompt = todo_core::build_review_prompt(
+                &profile,
+                &detail.run.snapshot_id,
+                &detail.run.ruleset_digest,
+                &detail.findings,
+            )?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "schema": "todo.audit.prompt.v1",
+                        "ok": true,
+                        "data": {"run_id": detail.run.id, "prompt": prompt}
+                    })
+                );
+            } else {
+                println!("{prompt}");
+            }
+            Ok(0)
+        }
+        Some(AuditCommand::Review { file, run }) => {
+            store.open()?;
+            let detail = latest_or_run(&store, root, run.as_deref())?;
+            let known: HashSet<String> = detail.findings.iter().map(|f| f.id.clone()).collect();
+            match todo_core::parse_review_file(root, file, &known) {
+                Ok(document) => {
+                    let data = serde_json::json!({
+                        "run_id": detail.run.id,
+                        "reviewer": document.reviewer,
+                        "claims": document.claims.len(),
+                    });
+                    emit(cli, "todo.audit.review.v1", &data, |data| {
+                        format!(
+                            "review 已校验：{} claims，run {}；未写入 Finding。",
+                            data["claims"], data["run_id"]
+                        )
+                    });
+                    Ok(0)
+                }
+                Err(error) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "schema": "todo.audit.review.v1",
+                                "ok": false,
+                                "error": {"code": 7, "message": error.to_string()}
+                            })
+                        );
+                    } else {
+                        eprintln!("review 无法完整校验（exit 7）：{error}");
+                    }
+                    Ok(7)
+                }
+            }
+        }
+        Some(AuditCommand::Gc { keep, days }) => {
+            store.open()?;
+            let project = todo_core::IntelligenceProject::discover(root)?;
+            let report = todo_core::gc_all(&store, &project.project_key, *keep, *days)?;
+            emit(cli, "todo.audit-gc.v1", &report, |report| {
+                format!(
+                    "删除 snapshot {} 个、evidence copy {} 个；保留 snapshot（引用 {}、近期 {}）、evidence（pinned {}、未过期 {}）。",
+                    report.snapshots.deleted.len(),
+                    report.evidence.deleted.len(),
+                    report.snapshots.kept_referenced,
+                    report.snapshots.kept_recent,
+                    report.evidence.kept_pinned,
+                    report.evidence.kept_unexpired
+                )
+            });
+            Ok(0)
+        }
+    }
+}
+
+fn latest_or_run(
+    store: &todo_core::IntelligenceStore,
+    root: &Path,
+    run: Option<&str>,
+) -> Result<todo_core::AuditRunDetail, Error> {
+    let run_id = match run {
+        Some(id) => id.to_string(),
+        None => {
+            let project = todo_core::IntelligenceProject::discover(root)?;
+            let runs = todo_core::list_audit_runs(store, &project.project_key, 1)?;
+            runs.into_iter().next().map(|run| run.id).ok_or_else(|| {
+                Error::InvalidAlignment("还没有审计运行；先运行 todo audit".into())
+            })?
+        }
+    };
+    todo_core::get_audit_run(store, &run_id)?
+        .ok_or_else(|| Error::InvalidAlignment(format!("unknown audit run `{run_id}`")))
+}
+
 // ── Session & docs commands ─────────────────────────────────────────────────
 
 fn parse_validation(raw: &[String]) -> Result<Vec<todo_core::ValidationEntry>, Error> {
@@ -2610,7 +2890,8 @@ fn session_finish_cmd(
         task_ids: task_ids.to_vec(),
         context_for_next: context.unwrap_or_default().to_string(),
     };
-    let summary = todo_core::session_finish(root.unwrap_or_else(|| Path::new(".")), &input)?;
+    let root = root.unwrap_or_else(|| Path::new("."));
+    let summary = todo_core::session_finish(root, &input)?;
     emit(cli, "todo.session.v1", &summary, |summary| {
         format!(
             "会话 {} 已完成；下一步：{}",
@@ -2618,6 +2899,19 @@ fn session_finish_cmd(
             summary.next_actions.join("；")
         )
     });
+    // Session Finish creates an audit snapshot; audit failure never rolls back
+    // the session record (audit-spec §4.2).
+    match todo_core::IntelligenceStore::global() {
+        Ok(store) => {
+            let context = todo_core::AuditContext::for_root(root)
+                .with_trigger(todo_core::AuditTrigger::Session)
+                .with_scope(todo_core::AuditScope::Incremental);
+            if let Err(error) = todo_core::run_audit_context(&store, &context) {
+                eprintln!("warning: session audit snapshot failed: {error}");
+            }
+        }
+        Err(error) => eprintln!("warning: session audit store unavailable: {error}"),
+    }
     Ok(0)
 }
 

@@ -113,6 +113,12 @@ export interface ReadingExportResult {
   images: number;
 }
 
+/** Android：`path` / `dir` 是展示路径（下载目录或 SAF 目录下的相对位置），
+ * `uri` 是主文件的 content:// 地址，用来交给系统查看器打开。 */
+export interface MobileExportResult extends ReadingExportResult {
+  uri?: string;
+}
+
 function emptyContext(): ReadingContext {
   return {
     saved_reason: '',
@@ -223,6 +229,27 @@ function hostOf_(url: string): string {
 
 export function isWechatUrl(url: string): boolean {
   return hostOf_(url) === 'mp.weixin.qq.com';
+}
+
+/** 一条微信文章内链的解析结果：确认弹窗展示「即将打开公众号 X 的内容」。 */
+export interface WechatLinkMeta {
+  url: string;
+  title: string | null;
+  /** 公众号名（如 TonyBai）。 */
+  nickname: string | null;
+  author: string | null;
+  /** `YYYY-MM-DD HH:MM`（北京时间）。 */
+  publish_time: string | null;
+}
+
+/**
+ * 「在 Virgo 打开」分享深链的载荷：Rust 已把链接秒回入列并后台解析，
+ * 前端只负责切到收件箱并打开这篇。`id` 为空时带 error（入列失败）。
+ */
+export interface SharedOpenPayload {
+  id: string | null;
+  url: string;
+  error: string | null;
 }
 
 export function isXStatusUrl(url: string): boolean {
@@ -530,6 +557,15 @@ export const reading = {
     return this.add(url);
   },
 
+  /**
+   * 解析微信文章内链的元数据（公众号名/标题/时间），给点击确认弹窗展示。
+   * 只读不落库；浏览器 mock 没有跨域抓取能力，直接报错走弹窗的降级文案。
+   */
+  async resolveWechatLink(url: string): Promise<WechatLinkMeta> {
+    if (isTauriRuntime()) return call<WechatLinkMeta>('reading_resolve_wechat_link', { url });
+    throw new ReadingError('浏览器模式无法解析微信链接');
+  },
+
   async add(url: string): Promise<ReadingArticleDetail> {
     if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_add', { url });
     await new Promise((resolve) => window.setTimeout(resolve, 600));
@@ -654,6 +690,21 @@ export const reading = {
     );
   },
 
+  /**
+   * 冷启动时分享深链事件可能先于前端监听器到达（Tauri 事件不缓存），
+   * 挂载后先取一次 Rust 侧的待处理槽；热启动的后续分享走 onShareOpen。
+   */
+  async takeSharedOpen(): Promise<SharedOpenPayload | null> {
+    if (isTauriRuntime()) return call<SharedOpenPayload | null>('reading_take_share_open');
+    return null;
+  },
+
+  async onShareOpen(handler: (payload: SharedOpenPayload) => void): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<SharedOpenPayload>('reading://share-open', (event) => handler(event.payload));
+  },
+
   async get(id: string): Promise<ReadingArticleDetail> {
     if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_get', { id });
     const found = mockFind(id);
@@ -763,6 +814,20 @@ export const reading = {
     const found = mockFind(id);
     const name = `${naming.prefix}${found.title}${naming.suffix}`;
     return { path: `${dir}/${name}.${format === 'html' ? 'html' : 'md'}`, dir: `${dir}/${name}`, images: 0 };
+  },
+
+  /** Android 专用：先由原生弹窗选「下载目录 / 其他目录」，再发布暂存产物。 */
+  async exportArticleMobile(id: string, format: ReadingExportFormat, naming: ReadingExportNaming): Promise<MobileExportResult> {
+    if (isTauriRuntime()) {
+      return call<MobileExportResult>('reading_export_article_mobile', { id, format, prefix: naming.prefix, suffix: naming.suffix });
+    }
+    throw new Error('浏览器版不支持另存到手机目录，请使用桌面端或 Android 应用。');
+  },
+
+  /** Android：用 content:// 地址交给系统查看器打开导出的正文。 */
+  async openSavedUri(uri: string): Promise<void> {
+    if (isTauriRuntime()) return call<void>('reading_open_exported_mobile', { uri });
+    throw new Error('浏览器版无法打开本机文件，请使用桌面端。');
   },
 
   /** 用系统默认应用打开刚导出的文件；Rust 侧只放行已存在的 .html / .md。 */

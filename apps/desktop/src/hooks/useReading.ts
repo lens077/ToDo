@@ -75,11 +75,23 @@ export function useReading() {
   }, [refresh]);
 
   // 后台解析完成（成功或失败）后刷新列表，让状态徽标与正文一起更新。
+  // 打开中的文章解析完成后还要重新取一次 detail：replaceSummary 只带列表
+  // 字段（没有 content_html），当前阅读页会一直停在「解析中」的空白正文，
+  // 返回列表再进来才能看到——真机分享「在 Virgo 打开」踩过这个坑。
+  const openRef = React.useRef(open);
+  openRef.current = open;
   React.useEffect(() => {
     let stop: (() => void) | undefined;
     void reading
-      .onParsed(() => {
+      .onParsed((event) => {
         void refresh();
+        const opened = openRef.current;
+        if (event.status === 'ok' && opened?.id === event.id) {
+          void reading
+            .get(event.id)
+            .then((detail) => setOpen((current) => (current && current.id === detail.id ? detail : current)))
+            .catch(() => {});
+        }
       })
       .then((unlisten) => {
         stop = unlisten;

@@ -30,4 +30,8 @@
 -keep class com.sumery.virgo.UnsealArgs { *; }
 -keep class com.sumery.virgo.UriPlugin { *; }
 -keep class com.sumery.virgo.ReadUriArgs { *; }
+-keep class com.sumery.virgo.PickProjectArgs { *; }
+-keep class com.sumery.virgo.PublishDownloadArgs { *; }
+-keep class com.sumery.virgo.PublishTreeArgs { *; }
+-keep class com.sumery.virgo.OpenDocumentArgs { *; }
 -keepattributes RuntimeVisibleAnnotations

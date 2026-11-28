@@ -1251,8 +1251,19 @@
   .reader-body figure { margin: 1.4em 0; }
   .reader-body figcaption { margin-top: 6px; color: var(--ink-3); font-size: 12.5px; text-align: center; }
   .reader-body a { display: inline-flex; align-items: baseline; gap: 5px; color: #526da6; text-decoration: none; text-underline-offset: 3px; }
-  .reader-body a::before { content: '▣'; color: #526da6; font-size: 0.75em; }
   .reader-body a:hover { color: var(--accent); text-decoration: underline; }
+  /* 微信文章内链（markWechatArticleLinks 打的 data 标）：仿微信客户端的书本
+     图标前缀，mask + currentColor 让图标跟着链接色走；普通外链不再挂方块。 */
+  .reader-body a[data-wx-article]::before {
+    content: '';
+    flex: none;
+    align-self: center;
+    width: 13px;
+    height: 13px;
+    background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z'/%3E%3Cpath d='M4 20.5A2.5 2.5 0 0 1 6.5 18H20'/%3E%3Cpath d='M9 7h7M9 11h5'/%3E%3C/svg%3E") no-repeat center / contain;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z'/%3E%3Cpath d='M4 20.5A2.5 2.5 0 0 1 6.5 18H20'/%3E%3Cpath d='M9 7h7M9 11h5'/%3E%3C/svg%3E") no-repeat center / contain;
+  }
   .reader-body blockquote { margin: 1.2em 0; padding: 4px 0 4px 16px; color: var(--ink-2); border-left: 3px solid var(--accent-wash-2); }
   .reader-body pre { padding: 12px 14px; overflow-x: auto; background: var(--bg); border: 1px solid var(--hairline); border-radius: var(--radius-control); font-family: var(--mono); font-size: 13px; line-height: 1.6; }
   .reader-body code { font-family: var(--mono); font-size: 0.92em; }
@@ -1286,6 +1297,26 @@
   .reader-link-menu > button { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; color: var(--ink); background: transparent; border: 0; border-radius: 7px; font-size: 13px; text-align: left; white-space: nowrap; }
   .reader-link-menu > button svg { width: 14px; height: 14px; color: var(--ink-3); }
   .reader-link-menu > button:hover { background: var(--panel-2); }
+  /* 微信文章内链确认弹窗：仿微信「即将打开公众号 X 的内容」；按钮沿用应用主题
+     色（琥珀主按钮），「允许」= 浏览器打开，「存入收件箱」走 quickAdd 后台解析。 */
+  .wx-link-dialog { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 24px; background: var(--scrim); animation: context-in 0.16s var(--ease-out) both; }
+  .wx-link-dialog__card { display: grid; justify-items: center; gap: 8px; width: min(380px, 100%); padding: 24px 22px 18px; color: var(--ink); background: var(--panel); border-radius: 14px; box-shadow: var(--shadow-dialog); text-align: center; outline: none; }
+  .wx-link-dialog__heading { margin: 0; font-size: 15.5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+  .wx-link-dialog__title { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+  .wx-link-dialog__meta { margin: 0; color: var(--ink-3); font-size: 12px; overflow-wrap: anywhere; }
+  .wx-link-dialog__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+  .wx-link-dialog__actions > button { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 14px; border-radius: var(--radius-control); font-size: 13.5px; font-weight: 500; }
+  .wx-link-dialog__actions svg { width: 14px; height: 14px; }
+  .wx-link-dialog__cancel { color: var(--ink-2); background: var(--panel-2); border: 1px solid var(--hairline); }
+  .wx-link-dialog__cancel:hover { color: var(--ink); background: var(--hairline); }
+  .wx-link-dialog__save { color: var(--accent-deep); background: var(--accent-wash); border: 1px solid var(--accent-wash-2); }
+  .wx-link-dialog__save:hover:not(:disabled) { background: var(--accent-wash-2); }
+  .wx-link-dialog__save:disabled { color: var(--ink-3); background: var(--panel-2); border-color: var(--hairline); }
+  .wx-link-dialog__allow { color: var(--primary-ink); background: var(--primary-fill); border: 0; }
+  .wx-link-dialog__allow:hover { background: var(--primary-fill-hover); }
+  .wx-link-dialog__saved { display: inline-flex; align-items: center; gap: 6px; margin: 10px 0 0; color: var(--teal-text); font-size: 13px; }
+  .wx-link-dialog__saved svg { width: 14px; height: 14px; }
+  .wx-link-dialog__error { margin: 4px 0 0; color: var(--danger); font-size: 12px; }
   .reader-notes { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; background: var(--bg); border-left: 1px solid var(--hairline); }
   /* 抽屉形态会贴边；标题要跟卡片同一条边线，圆角才不会切到字。 */
   .reader-notes__header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 18px 12px; border-bottom: 1px solid var(--hairline); }
@@ -2532,6 +2563,7 @@
 
 /* 工作空间: the multi-project registry view. */
 .ws-view { display: grid; gap: 14px; align-content: start; padding: 0 28px 40px; }
+.ws-hint { margin: 0; color: var(--ink-3); font-size: 12.5px; line-height: 1.55; }
 .ws-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ws-title { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
 .ws-create { display: flex; gap: 8px; }
@@ -2660,8 +2692,8 @@
   border-radius: var(--radius-panel);
   box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
 }
-.reading-sync__panel label { display: flex; flex-direction: column; gap: 5px; color: var(--ink-3); font-size: 11.5px; }
-.reading-sync__panel input { height: 32px; font-size: 13px; }
+/* 手工 token 表单已删除（同步绑定账号）；hint 说明账号级自动同步的状态。 */
+.reading-sync__hint { color: var(--ink-3); font-size: 11.5px; line-height: 1.5; }
 .reading-sync__actions { display: flex; align-items: center; gap: 8px; }
 .reading-sync__report { color: var(--ink-2); font-size: 12px; }
 .reading-sync__error { color: var(--danger); font-size: 12px; }
@@ -2906,3 +2938,47 @@
   @media (min-width: 0px) {
     .source-content:has(> .reader) { height: 100%; overflow: hidden; }
   }
+
+/* Project Intelligence (Phase 1G) */
+.intelligence-view { padding: 24px 32px 64px; max-width: 1280px; margin: 0 auto; }
+.intelligence-head { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; margin-bottom: 20px; }
+.intelligence-head h1 { margin: 2px 0 4px; font-size: 28px; }
+.intelligence-sub { color: var(--muted); margin: 0; }
+.intelligence-actions { display: flex; gap: 8px; }
+.intelligence-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+.intelligence-summary > div { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.intelligence-summary small { display: block; color: var(--muted); font-size: 12px; }
+.intelligence-summary strong { font-size: 22px; }
+.intelligence-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.intelligence-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; min-width: 0; }
+.intelligence-panel--wide { grid-column: 1 / -1; }
+.intelligence-panel h2 { font-size: 15px; margin: 0 0 12px; }
+.intelligence-error { color: var(--danger, #b42318); background: color-mix(in srgb, var(--danger, #b42318) 8%, transparent); padding: 10px 12px; border-radius: 8px; }
+.intelligence-history, .rule-list, .roadmap-list { list-style: none; padding: 0; margin: 0; }
+.intelligence-history button { width: 100%; display: flex; align-items: center; gap: 10px; background: transparent; border: 0; border-radius: 8px; padding: 8px; text-align: left; color: inherit; cursor: pointer; }
+.intelligence-history button:hover, .intelligence-history button.is-active { background: var(--surface-raised, color-mix(in srgb, var(--border) 35%, transparent)); }
+.intelligence-history span { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.intelligence-history small, .intelligence-detail .muted { color: var(--muted); font-size: 12px; }
+.intelligence-history em, .rule-list em { font-style: normal; color: var(--muted); }
+.audit-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+.audit-dot--success { background: #2e7d32; }
+.audit-dot--partial { background: #b26a00; }
+.audit-dot--failed { background: var(--danger, #b42318); }
+.rule-list li { display: flex; gap: 8px; align-items: center; padding: 5px 0; font-size: 13px; }
+.rule-list span:first-child { width: 14px; }
+.rule-ok { color: #2e7d32; }
+.rule-warn { color: #b26a00; }
+.intelligence-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.intelligence-table th, .intelligence-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.intelligence-table th { color: var(--muted); font-weight: 500; }
+.intelligence-code { max-height: 280px; overflow: auto; background: var(--bg, #111); color: var(--fg, #eee); border-radius: 8px; padding: 12px; font-size: 12px; white-space: pre-wrap; }
+.roadmap-list li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.roadmap-list small { display: block; color: var(--muted); font-size: 12px; }
+.roadmap-list ul { margin: 6px 0 0 16px; padding: 0; color: var(--muted); font-size: 12px; }
+@media (max-width: 860px) {
+  .intelligence-view { padding: 16px; }
+  .intelligence-grid { grid-template-columns: 1fr; }
+  .intelligence-panel--wide { grid-column: auto; }
+  .intelligence-summary { grid-template-columns: repeat(2, 1fr); }
+  .intelligence-head { flex-direction: column; }
+}

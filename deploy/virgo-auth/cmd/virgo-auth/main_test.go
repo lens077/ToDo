@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"virgo-auth/internal/token"
 
 	"virgo-auth/internal/oidc"
 )
@@ -174,5 +175,26 @@ func TestIsProReadsGroupsAndRoles(t *testing.T) {
 	}
 	if s.isPro(&oidc.Profile{}) {
 		t.Fatal("空 profile 不应判为 Pro")
+	}
+}
+
+func TestTokenResponseIncludesSyncCredentials(t *testing.T) {
+	claims := token.Claims{Sub: "u1", ExpiresAt: 123}
+	withSync := &server{cfg: config{SyncToken: "st-1", SyncBase: "https://sync.example"}}
+	payload := withSync.tokenResponse("tok", claims, map[string]any{"device": "d"})
+	if payload["syncToken"] != "st-1" || payload["syncBase"] != "https://sync.example" {
+		t.Fatalf("sync credentials missing: %v", payload)
+	}
+	if payload["device"] != "d" {
+		t.Fatalf("extra fields must survive: %v", payload)
+	}
+	// 未配置同步时省略字段，客户端按「无凭据」处理。
+	withoutSync := &server{}
+	payload = withoutSync.tokenResponse("tok", claims, nil)
+	if _, ok := payload["syncToken"]; ok {
+		t.Fatalf("syncToken must be omitted when unset: %v", payload)
+	}
+	if payload["token"] != "tok" || payload["expiresAt"] != claims.ExpiresAt {
+		t.Fatalf("token fields must stay: %v", payload)
 	}
 }

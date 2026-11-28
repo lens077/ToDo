@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { LoadPhase } from '../hooks/useDesktop';
+import { isAndroidRuntime } from '../lib/platform';
 import { Icon } from './Icon';
 import { Ribbon } from './Ribbon';
 
@@ -37,6 +38,7 @@ export function EmptyState({ phase, onChooseProject, onRetry, onCreateTodoMd }: 
           {failed
             ? '桌面端未能读取项目目录。检查路径和访问权限后重试；原文件没有被改写。'
             : '递归查找 TODO.md、TODO 和 TODO.txt，保留每项任务的来源。没有任务文件也能打开；普通清单只读预览，确认后才接管。'}
+          {!failed && isAndroidRuntime() ? ' Android 上会把所选目录复制为应用内副本，编辑不回写原目录。' : ''}
         </p>
         <div className="project-empty__actions">
           <button className="solid-action" type="button" onClick={onChooseProject}>

@@ -2764,6 +2764,11 @@ fn extract(page: &FetchedPage, requested_url: &str) -> Result<Extracted> {
             "微信返回了参数错误页，请在微信或浏览器中打开后使用“保存到阅读”".into(),
         ));
     }
+    if is_wechat_verify_shell(&html) {
+        return Err(Error::ReadingFetch(
+            "微信返回了安全验证页，请稍后重试，或在微信中打开后使用“保存到阅读”".into(),
+        ));
+    }
     let article = readabilityrs::Readability::new(&html, Some(base_url), Some(options))
         .ok()
         .and_then(|parser| parser.parse());
@@ -2902,6 +2907,13 @@ fn is_wechat_article(url: &str) -> bool {
 fn is_wechat_error_shell(html: &str) -> bool {
     html.contains("weui-msg__title warn")
         && (html.contains("参数错误") || html.contains("链接已过期") || html.contains("内容不存在"))
+}
+
+/// 微信安全验证页（`secitptpage/verify.html`）：长链（/s?__biz=...）在部分
+/// 网络出口下会被风控拦到这里，页面没有正文也没有标题变量。识别出来给
+/// 可操作的报错，而不是「没有找到可阅读的正文」这类误导信息。
+fn is_wechat_verify_shell(html: &str) -> bool {
+    html.contains("secitptpage/verify.html") || html.contains("cap_appid")
 }
 
 fn wechat_content_fallback(html: &str) -> Option<String> {
@@ -3047,6 +3059,88 @@ fn wechat_js_title(html: &str) -> Option<String> {
         .and_then(|captures| captures.get(1))
         .map(|matched| decode_entities(matched.as_str()))
         .filter(|value| !value.trim().is_empty())
+}
+
+/// 一条微信内容链接（文章/公众号主页）的元数据：正文里点内链时给确认弹窗
+/// 展示「即将打开公众号 X 的内容《标题》」。只读不落库，与 add 流程无关。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WechatLinkMeta {
+    /// 归一化后的绝对链接（相对内链已补上微信域名）。
+    pub url: String,
+    /// 目标文章标题。
+    pub title: Option<String>,
+    /// 公众号名（如 TonyBai）。
+    pub nickname: Option<String>,
+    /// 作者名（赞赏账户场景下与公众号名不同）。
+    pub author: Option<String>,
+    /// `YYYY-MM-DD HH:MM`（北京时间）。
+    pub publish_time: Option<String>,
+}
+
+/// 链接是否指向微信平台内的内容。正文内链既有 `/s/xxx` 短链，也有
+/// `/s?__biz=...` 长链（`#wechat_redirect` 只是锚点），公众号主页走 profile_ext。
+pub fn is_wechat_content_link(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.host_str() != Some("mp.weixin.qq.com") {
+        return false;
+    }
+    let path = parsed.path();
+    path == "/s"
+        || path.starts_with("/s/")
+        || path.starts_with("/s?")
+        || path.starts_with("/mp/profile_ext")
+}
+
+/// 归一化一条正文内链为可抓取的绝对链接。旧版正文里偶见相对链接
+/// （`/s?__biz=...`），应用内渲染时会被解析成应用自身的 origin，不补域名
+/// 就会抓错目标；非微信内容链接返回 None。
+pub fn normalize_wechat_link(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return is_wechat_content_link(trimmed).then(|| trimmed.to_string());
+    }
+    // 相对路径只认文章形态（/s、/s?query、/s/xxxx），别把 /static 之类也当成内链。
+    let relative_article =
+        trimmed == "/s" || trimmed.starts_with("/s/") || trimmed.starts_with("/s?");
+    relative_article.then(|| format!("https://mp.weixin.qq.com{trimmed}"))
+}
+
+/// 抓取一条微信内容链接并提取确认弹窗所需的元数据。与 add 走同一套请求头
+/// 与失败提示，但不落库、不下载图片，只取页面顶部的标题/公众号/时间变量。
+pub fn resolve_wechat_link(url: &str) -> Result<WechatLinkMeta> {
+    let url =
+        normalize_wechat_link(url).ok_or_else(|| Error::ReadingFetch("不是微信内容链接".into()))?;
+    let page = fetch_page(&url)?;
+    let html = prepare_html(&page.html);
+    if is_wechat_verify_shell(&html) {
+        return Err(Error::ReadingFetch(
+            "微信返回了安全验证页，请稍后重试，或直接在浏览器打开这条链接".into(),
+        ));
+    }
+    if is_wechat_error_shell(&html) {
+        return Err(Error::ReadingFetch(
+            "微信返回了参数错误页，链接可能已失效".into(),
+        ));
+    }
+    Ok(wechat_link_meta_from_html(&html, &url))
+}
+
+/// 从页面 HTML 提取内链元数据（纯函数，单测直接喂样例页）。
+fn wechat_link_meta_from_html(html: &str, url: &str) -> WechatLinkMeta {
+    WechatLinkMeta {
+        url: url.to_string(),
+        title: meta_content(html, "og:title")
+            .or_else(|| wechat_js_title(html))
+            .or_else(|| html_title(html)),
+        nickname: wechat_nickname(html).or_else(|| wechat_cgi_var(html, "nick_name")),
+        author: wechat_page_var(html, "author").or_else(|| wechat_cgi_var(html, "author")),
+        publish_time: wechat_publish_time(html),
+    }
 }
 
 /// 公众号资料卡：正文中内嵌的 `<mp-common-profile>` 组件由 JS 渲染，抓取时
@@ -4468,6 +4562,17 @@ mod tests {
     }
 
     #[test]
+    fn wechat_verify_shell_is_recognized_but_not_on_normal_pages() {
+        // 长链风控页：PAGE_MID 指向 verify.html，带 TCaptcha 配置。
+        let verify = r#"<script>var PAGE_MID='mmbizwap:secitptpage/verify.html'; window.cgiData = { cap_appid: "2003810213" };</script>"#;
+        assert!(is_wechat_verify_shell(verify));
+        // 正常文章页两个标记都不出现，不能误伤。
+        let normal = r#"<html><head><meta property="og:title" content="正文页"></head><body><div id="js_content"><p>正文</p></div></body></html>"#;
+        assert!(!is_wechat_verify_shell(normal));
+        assert!(!is_wechat_error_shell(normal));
+    }
+
+    #[test]
     fn wechat_fallback_extracts_author_and_account_from_page_vars() {
         let html = r#"<html><head><title>长文标题</title><script>var author = "徐泓镔";
 var nickname = htmlDecode("腾讯云开发者");
@@ -4599,6 +4704,75 @@ copyright_stat: '0' * 1,</script>"#;
             Some("2026-11-12 09:09")
         );
         assert!(wechat_publish_time("<p>无</p>").is_none());
+    }
+
+    #[test]
+    fn wechat_content_link_recognizes_article_and_profile_forms() {
+        // 新版正文里的长链（cgiDataNew 的 content_noencode 就是这个形态）。
+        assert!(is_wechat_content_link(
+            "https://mp.weixin.qq.com/s?__biz=MzIyNzM0MDk0Mg==&mid=2247500624&idx=1&sn=9a4edc69&scene=21#wechat_redirect"
+        ));
+        // 短链。
+        assert!(is_wechat_content_link(
+            "https://mp.weixin.qq.com/s/tVBSHQExFKvS3QDoM5kCSw"
+        ));
+        // 公众号主页。
+        assert!(is_wechat_content_link(
+            "https://mp.weixin.qq.com/mp/profile_ext?action=home&__biz=MzIyNzM0MDk0Mg==#wechat_redirect"
+        ));
+        // mp 域名下的非内容路径与别的站点都不是内容链接。
+        assert!(!is_wechat_content_link(
+            "https://mp.weixin.qq.com/mp/getappmsgext"
+        ));
+        assert!(!is_wechat_content_link("https://example.com/s/abc"));
+        assert!(!is_wechat_content_link("not a url"));
+    }
+
+    #[test]
+    fn normalize_wechat_link_prefers_absolute_and_fixes_relative() {
+        let absolute = "https://mp.weixin.qq.com/s?__biz=MzIyNzM0MDk0Mg==&mid=2247500624";
+        assert_eq!(normalize_wechat_link(absolute).as_deref(), Some(absolute));
+        // 相对内链补上微信域名；外部链接与纯文本不归一化。
+        assert_eq!(
+            normalize_wechat_link("/s?__biz=MzIyNzM0MDk0Mg==&mid=1").as_deref(),
+            Some("https://mp.weixin.qq.com/s?__biz=MzIyNzM0MDk0Mg==&mid=1")
+        );
+        assert_eq!(
+            normalize_wechat_link("  https://mp.weixin.qq.com/s/abc  ").as_deref(),
+            Some("https://mp.weixin.qq.com/s/abc")
+        );
+        assert!(normalize_wechat_link("https://example.com/a").is_none());
+        assert!(normalize_wechat_link("/wp-content/a.png").is_none());
+        assert!(normalize_wechat_link("").is_none());
+    }
+
+    #[test]
+    fn wechat_link_meta_reads_new_page_shape() {
+        // 新版正文页：标题/公众号/作者都在 window.cgiDataNew 与 window.ct 里。
+        let html = r#"<html><head><meta property="og:title" content="VictoriaMetrics 要推出自己的Grafana 了？"></head><body><script>window.cgiDataNew = { author: '白明的赞赏账户', nick_name: 'TonyBai', content_noencode: '正文' }; window.ct = '1795773600' || ''; window.msg_title = window.title = 'VictoriaMetrics 要推出自己的Grafana 了？' || '';</script></body></html>"#;
+        let meta = wechat_link_meta_from_html(html, "https://mp.weixin.qq.com/s/a");
+        assert_eq!(
+            meta.title.as_deref(),
+            Some("VictoriaMetrics 要推出自己的Grafana 了？")
+        );
+        assert_eq!(meta.nickname.as_deref(), Some("TonyBai"));
+        assert_eq!(meta.author.as_deref(), Some("白明的赞赏账户"));
+        assert_eq!(meta.publish_time.as_deref(), Some("2026-11-27 18:00"));
+    }
+
+    #[test]
+    fn wechat_link_meta_reads_old_page_vars_and_stays_optional() {
+        // 旧版页面：var nickname / var author / var createTime，og:title 缺失时
+        // 依次退到 window.msg_title 与 <title>。
+        let html = r#"<html><head><title>还没有放假吗?</title></head><body><script>var nickname = 'TonyBai'; var author = '白明'; var createTime = '2026-11-12 09:09'; var msg_title = '还没有放假吗?';</script></body></html>"#;
+        let meta = wechat_link_meta_from_html(html, "https://mp.weixin.qq.com/s/old");
+        assert_eq!(meta.title.as_deref(), Some("还没有放假吗?"));
+        assert_eq!(meta.nickname.as_deref(), Some("TonyBai"));
+        assert_eq!(meta.author.as_deref(), Some("白明"));
+        assert_eq!(meta.publish_time.as_deref(), Some("2026-11-12 09:09"));
+        // 什么变量都没有时字段为空而不是报错。
+        let bare = wechat_link_meta_from_html("<p>空页</p>", "https://mp.weixin.qq.com/s/none");
+        assert!(bare.title.is_none() && bare.nickname.is_none() && bare.author.is_none());
     }
 
     #[test]

@@ -93,4 +93,20 @@ export const authBridge = {
     if (!isTauriRuntime()) return () => {};
     return listen<AuthStatus>(AUTH_EVENT, (event) => listener(event.payload));
   },
+
+  /**
+   * 账号级同步凭据（阅读库 ↔ todo-sync 自动对账）。登录态 + 新鲜令牌 +
+   * 服务端下发三者齐备才返回；未登录 / 服务端未配置同步时为 null。
+   * 纯内存读取，不发起网络请求。
+   */
+  async syncCredentials(): Promise<SyncCredentials | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<SyncCredentials | null>('auth_sync_credentials');
+  },
 };
+
+/** 登录后自动同步用的凭据（base 是同步服务器，token 是服务端下发的同步令牌）。 */
+export interface SyncCredentials {
+  base: string;
+  token: string;
+}

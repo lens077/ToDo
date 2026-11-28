@@ -124,6 +124,75 @@ fn create_todo_md(
     Ok(snapshot)
 }
 
+/// Android 选择项目目录：SAF 选目录，复制到应用私有目录后返回真实路径。
+/// 副本导入是决策⑧的约定：编辑落在副本，不回写手机原目录。
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn android_pick_project_dir() -> Result<Option<String>, String> {
+    Ok(crate::uri::pick_project_directory(false, "")
+        .await?
+        .map(|project| project.path))
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn android_pick_project_dir() -> Result<Option<String>, String> {
+    Err("目录导入只在 Android 上可用".to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn android_open_project_dir(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<ProjectSnapshot>, String> {
+    let Some(project) = crate::uri::pick_project_directory(false, "").await? else {
+        return Ok(None);
+    };
+    let snapshot = state.ops.open_project(&project.path)?;
+    let path = PathBuf::from(&snapshot.project_path);
+    start_watcher(&app, &state, path.clone())?;
+    preferences::remember_project(state.preferences_path.as_deref(), &path);
+    Ok(Some(snapshot))
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn android_open_project_dir(
+    _app: tauri::AppHandle,
+    _state: State<'_, AppState>,
+) -> Result<Option<ProjectSnapshot>, String> {
+    Err("目录导入只在 Android 上可用".to_string())
+}
+
+/// Android 创建项目：先在用户所选目录写 TODO.md（显式点击才执行），再复制
+/// 为应用内副本打开。这样「创建」这条承诺仍落在用户选的目录，同时后续读写
+/// 走真实路径。
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn android_create_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<ProjectSnapshot>, String> {
+    let Some(project) = crate::uri::pick_project_directory(true, TODO_MD_TEMPLATE).await? else {
+        return Ok(None);
+    };
+    let snapshot = state.ops.open_project(&project.path)?;
+    let path = PathBuf::from(&snapshot.project_path);
+    start_watcher(&app, &state, path.clone())?;
+    preferences::remember_project(state.preferences_path.as_deref(), &path);
+    Ok(Some(snapshot))
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn android_create_project(
+    _app: tauri::AppHandle,
+    _state: State<'_, AppState>,
+) -> Result<Option<ProjectSnapshot>, String> {
+    Err("目录导入只在 Android 上可用".to_string())
+}
+
 /// Reopens the project from the previous launch, if it is still a task file.
 ///
 /// Failure is deliberately silent: a moved repository or a file that no longer
@@ -475,9 +544,14 @@ fn ai_to_task(
 /// Only web URLs are accepted: the AI feed contract restricts `open_url` to
 /// those, and a `file:` or custom scheme handed to the OS opener would run
 /// whatever is registered for it.
+///
+/// Android 没有可 spawn 的 `open`/`xdg-open`（此前落到 `xdg-open` 直接报
+/// 「无法打开浏览器」，真机上「在浏览器打开」点了没反应），走 opener 插件的
+/// ACTION_VIEW Intent——与 auth 登录回跳同一套 [`crate::auth::open_browser`]。
 #[tauri::command]
-fn open_external(url: String) -> Result<(), String> {
-    open_web_url(&url)
+fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    parse_web_url(&url)?;
+    crate::auth::open_browser(&app, &url)
 }
 
 /// Opens a file the reader exported (「另存为 HTML / Markdown」) with the OS
@@ -649,6 +723,85 @@ pub(crate) fn open_web_url(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("无法打开浏览器：{error}"))
+}
+
+fn intelligence_root(path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    if path.is_file() {
+        path.parent().map(Path::to_path_buf).unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+#[tauri::command]
+fn intelligence_audit(
+    project_path: String,
+    full: bool,
+) -> Result<todo_core::AuditExecution, String> {
+    let store = todo_core::IntelligenceStore::global().map_err(|error| error.to_string())?;
+    let context = todo_core::AuditContext::for_root(intelligence_root(&project_path))
+        .with_scope(if full {
+            todo_core::AuditScope::Full
+        } else {
+            todo_core::AuditScope::Incremental
+        })
+        .with_trigger(todo_core::AuditTrigger::Manual);
+    todo_core::run_audit_context(&store, &context).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn intelligence_history(
+    project_path: String,
+    limit: u32,
+) -> Result<Vec<todo_core::AuditRunSummary>, String> {
+    let store = todo_core::IntelligenceStore::global().map_err(|error| error.to_string())?;
+    store.open().map_err(|error| error.to_string())?;
+    let project = todo_core::IntelligenceProject::discover(&intelligence_root(&project_path))
+        .map_err(|error| error.to_string())?;
+    todo_core::list_audit_runs(&store, &project.project_key, limit)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn intelligence_show(run_id: String) -> Result<Option<todo_core::AuditRunDetail>, String> {
+    let store = todo_core::IntelligenceStore::global().map_err(|error| error.to_string())?;
+    store.open().map_err(|error| error.to_string())?;
+    todo_core::get_audit_run(&store, &run_id).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn intelligence_findings(
+    project_path: String,
+    status: Option<String>,
+) -> Result<Vec<todo_core::AuditFinding>, String> {
+    let store = todo_core::IntelligenceStore::global().map_err(|error| error.to_string())?;
+    store.open().map_err(|error| error.to_string())?;
+    let project = todo_core::IntelligenceProject::discover(&intelligence_root(&project_path))
+        .map_err(|error| error.to_string())?;
+    todo_core::list_findings(&store, &project.project_key, status.as_deref(), 500)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn intelligence_standards(project_path: String) -> Result<todo_core::StandardsBundle, String> {
+    let profile = todo_core::load_profile(&intelligence_root(&project_path))
+        .map_err(|error| error.to_string())?;
+    todo_core::build_standards_bundle(&profile).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn intelligence_roadmap(project_path: String) -> Result<Option<todo_core::Roadmap>, String> {
+    todo_core::load_roadmap(&intelligence_root(&project_path)).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn intelligence_model(project_path: String) -> Result<Option<todo_core::ModelGraph>, String> {
+    let store = todo_core::IntelligenceStore::global().map_err(|error| error.to_string())?;
+    store.open().map_err(|error| error.to_string())?;
+    let project = todo_core::IntelligenceProject::discover(&intelligence_root(&project_path))
+        .map_err(|error| error.to_string())?;
+    todo_core::load_model(&store, &project.project_key).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -929,10 +1082,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             auth::auth_status,
+            auth::auth_sync_credentials,
             auth::auth_start_login,
             auth::auth_refresh,
             auth::auth_unbind,
             open_project,
+            android_pick_project_dir,
+            android_open_project_dir,
+            android_create_project,
             create_todo_md,
             snapshot,
             mutate,
@@ -951,6 +1108,13 @@ pub fn run() {
             scan_repository,
             contract_check,
             apply_rewrite,
+            intelligence_audit,
+            intelligence_history,
+            intelligence_show,
+            intelligence_findings,
+            intelligence_standards,
+            intelligence_roadmap,
+            intelligence_model,
             history_list,
             history_preview,
             alignment_prompt,
@@ -988,6 +1152,8 @@ pub fn run() {
             reading::reading_annotation_delete,
             reading::reading_update_context,
             reading::reading_refetch,
+            reading::reading_resolve_wechat_link,
+            reading::reading_take_share_open,
             reading::reading_link_project,
             reading::reading_unlink_project,
             reading::reading_link_task,
@@ -995,6 +1161,8 @@ pub fn run() {
             reading::reading_export_reference,
             reading::reading_export_project_index,
             reading::reading_export_article,
+            reading::reading_export_article_mobile,
+            reading::reading_open_exported_mobile,
             workspace::workspace_list,
             workspace::workspace_create,
             workspace::workspace_rename,
@@ -1069,6 +1237,11 @@ pub fn run() {
                 let deep_link_handle = handle.clone();
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
+                        // 「在 Virgo 打开」分享入口（virgo://reading/open?url=…）
+                        // 先于 auth 路由；非本入口的链接继续交给 auth 过滤。
+                        if reading::handle_share_open(&deep_link_handle, url.as_str()) {
+                            continue;
+                        }
                         auth::handle_deep_link(&deep_link_handle, url.as_str());
                     }
                 });

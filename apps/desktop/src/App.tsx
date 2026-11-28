@@ -9,6 +9,7 @@ import { CompletionDialog, type CompletionDecision } from './components/Completi
 import { ConfirmCompleteDialog } from './components/ConfirmCompleteDialog';
 import { EmptyState } from './components/EmptyState';
 import { GoalView } from './components/GoalView';
+import { IntelligenceView } from './components/IntelligenceView';
 import { PriorityScopeDialog } from './components/PriorityScopeDialog';
 import { ProjectPickerDialog } from './components/ProjectPickerDialog';
 import { QuadrantView } from './components/QuadrantView';
@@ -35,6 +36,8 @@ import { SourceEnrollmentDialog } from './components/SourceEnrollmentDialog';
 import { BatchAdoptDialog } from './components/BatchAdoptDialog';
 import { commitSourceEnrollment, filterSnapshotBySources, useSourceEnrollment } from './lib/sourceEnrollment';
 import { readSyncConfig, startSyncWatcher } from './lib/readingSync';
+import { reading, type SharedOpenPayload } from './lib/reading';
+import { authBridge } from './lib/auth';
 import { markAgentHintDismissed, wasAgentHintDismissed } from './lib/onboardingHints';
 
 interface PriorityRequest {
@@ -78,11 +81,35 @@ export function App() {
   React.useEffect(() => {
     trackView(`/${activeView}`);
   }, [activeView]);
-  // 把 todo-sync 的常驻连接拉起来：配置存在时，SSE 一有变更就自动对账，
-  // 断线由 Rust 侧退避重试；界面只在阅读视图里展示状态。
+  // 自动对账（账号级）：登录后授权服务下发同步凭据（virgo-auth 随激活/刷新
+  // 响应带 syncToken/syncBase），交给 Rust 常驻线程保持 /stream 长连接。
+  // 未登录或服务端未配置同步时退回 localStorage 里的旧配置兜底（只读过渡，
+  // 手工 token 配置入口已删除）。登录/刷新后凭据变了就接管连接；凭据没变
+  // （同步令牌是服务端静态值）不打断现有连接。
   React.useEffect(() => {
-    const config = readSyncConfig();
-    if (config) void startSyncWatcher(config).catch(() => {});
+    let appliedKey: string | null = null;
+    const startWith = async (target: { base: string; token: string }) => {
+      appliedKey = `${target.base}|${target.token}`;
+      await startSyncWatcher(target).catch(() => {});
+    };
+    const connect = async () => {
+      const creds = await authBridge.syncCredentials().catch(() => null);
+      if (creds) {
+        const key = `${creds.base}|${creds.token}`;
+        if (key !== appliedKey) await startWith(creds);
+        return;
+      }
+      if (appliedKey !== null) return;
+      const legacy = readSyncConfig();
+      if (legacy) await startWith(legacy);
+    };
+    void connect();
+    const unlistenAuth = authBridge.subscribe(() => {
+      void connect();
+    });
+    return () => {
+      void unlistenAuth.then((off) => off());
+    };
   }, []);
   React.useEffect(() => {
     if (settingsOpen) trackEvent('settings_open');
@@ -94,6 +121,32 @@ export function App() {
     if (activeView === 'reading') void readingModel.refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView]);
+  // 「在 Virgo 打开」分享入口（决策⑨）：微信文章 → 分享 → 在 Virgo 打开，
+  // Rust 已把链接秒回入列并后台解析，这里切到收件箱直接打开这篇。冷启动时
+  // 深链事件先于监听器（Tauri 事件不缓存），所以挂载后先取一次待处理槽。
+  const readingModelRef = React.useRef(readingModel);
+  readingModelRef.current = readingModel;
+  React.useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    const openShared = (payload: SharedOpenPayload) => {
+      if (!payload.id) return;
+      setActiveView('reading');
+      void readingModelRef.current.openArticle(payload.id);
+      void readingModelRef.current.refresh();
+    };
+    void (async () => {
+      const pending = await reading.takeSharedOpen();
+      if (cancelled) return;
+      if (pending) openShared(pending);
+      unlisten = await reading.onShareOpen(openShared);
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const serverReadOnly = transportCapabilities()?.writable === false;
   const readOnly = serverReadOnly || model.sourceBusy;
 
@@ -410,6 +463,8 @@ export function App() {
           ) : activeView === 'review' ? (
             sourceBoundUnavailable ? <p className="source-unavailable">扫描、历史与对齐提示词依赖单个来源。请先在「任务来源」选择已管理文件。</p> :
             <ReviewView snapshot={snapshot} readOnly={readOnly || Boolean(selected && !selected.writable)} onApplied={model.applySnapshot} />
+          ) : activeView === 'intelligence' ? (
+            <IntelligenceView projectPath={snapshot?.project_path ?? null} />
           ) : activeView === 'contract' ? (
             <ContractView readOnly={readOnly} hasCompletedTask={completedCount > 0} />
           ) : selected && selected.status !== 'managed' ? (

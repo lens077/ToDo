@@ -14,10 +14,12 @@ const STORAGE_KEY = 'virgo.reading.exports';
 export interface ReadingExportRecord {
   /** 文章 ID（阅读库内部 ID）。 */
   articleId: string;
-  /** 主文件绝对路径。 */
+  /** 主文件路径。Android 上是下载/SAF 目录里的相对展示路径。 */
   path: string;
-  /** 包裹目录绝对路径：正文文件与 `img/` 都在这里面。 */
+  /** 包裹目录：正文文件与 `img/` 都在这里面。 */
   dir: string;
+  /** Android：主文件的 content:// 地址，用来交给系统查看器打开。 */
+  uri?: string;
   /** 上次导出的格式，「重新下载」按原格式重存。 */
   format: ReadingExportFormat;
   /** 保存进 `img/` 的图片数，卡片上用作「图片 N 张」的依据。 */

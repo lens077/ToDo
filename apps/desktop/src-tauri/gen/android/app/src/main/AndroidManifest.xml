@@ -39,18 +39,43 @@
             <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
-        <!-- 系统分享接收：任何 app 的「分享」→ 保存链接到 todo-sync。 -->
+        <!-- 系统分享接收：任何 app 的「分享」→ Virgo。SEND 过滤器挂在两个
+             activity-alias 上，分享面板因此出现两个入口（决策⑨）：
+             「保存到 Virgo」→ 直接 POST 到 todo-sync 服务器（现有行为）；
+             「在 Virgo 打开」→ 深链 virgo://reading/open?url=… 进主界面，
+             由 Rust reading::handle_share_open 秒回入列并直接打开这篇。
+             ShareReceiverActivity 按 component 的别名区分两种模式。 -->
         <activity
             android:name=".ShareReceiverActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.Material.NoActionBar">
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <activity-alias
+            android:name=".ShareSave"
+            android:label="保存到 Virgo"
+            android:targetActivity=".ShareReceiverActivity"
+            android:exported="true"
+            android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ShareOpen"
+            android:label="在 Virgo 打开"
+            android:targetActivity=".ShareReceiverActivity"
+            android:exported="true"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
 
         <provider
           android:name="androidx.core.content.FileProvider"

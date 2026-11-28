@@ -13,6 +13,7 @@ export const MAIN_VIEW_IDS = [
   'capture',
   'ai',
   'review',
+  'intelligence',
   'contract',
 ] as const;
 
