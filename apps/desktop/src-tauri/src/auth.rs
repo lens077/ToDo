@@ -727,10 +727,24 @@ struct LoopbackPage {
     html: String,
 }
 
+/// 品牌图标：128px 应用图标以 data URI 内嵌，登录成功页不依赖外部资源。
+#[cfg(not(target_os = "android"))]
+const BRAND_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+
 #[cfg(not(target_os = "android"))]
 fn loopback_page(ok: bool, title: &str, message: &str) -> LoopbackPage {
     // 全部内容都是常量，不回显请求里的任何字段。
     let accent = if ok { "#b8860b" } else { "#b3261e" };
+    // 成功页显示 Virgo 应用图标；失败页保持红点（没有可庆祝的图形）。
+    let mark = if ok {
+        format!(
+            "<img src=\"data:image/png;base64,{}\" alt=\"\" width=\"72\" height=\"72\" \
+             style=\"width:72px;height:72px;border-radius:16px;display:block;margin:0 auto\">",
+            base64::engine::general_purpose::STANDARD.encode(BRAND_ICON_PNG)
+        )
+    } else {
+        format!("<div style=\"font-size:40px;color:{accent}\">●</div>")
+    };
     LoopbackPage {
         ok,
         html: format!(
@@ -740,7 +754,7 @@ fn loopback_page(ok: bool, title: &str, message: &str) -> LoopbackPage {
              font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;\
              background:#faf9f6;color:#1c1b19\">\
              <main style=\"text-align:center;padding:32px\">\
-             <div style=\"font-size:40px;color:{accent}\">●</div>\
+             {mark}\
              <h1 style=\"font-size:20px;margin:12px 0\">{title}</h1>\
              <p style=\"color:#6b6a66;max-width:28em\">{message}</p>\
              </main></body></html>"

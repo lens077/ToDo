@@ -695,6 +695,16 @@ impl ReadingStore {
     /// the library as `failed`, and accepts context edits immediately
     /// (收藏优先：解析失败不能阻止收藏).
     pub fn add_failed(&self, url: &str) -> Result<ReadingArticleDetail> {
+        self.add_failed_with(url, None)
+    }
+
+    /// 同步上行用：stub 继承来源设备的保存时间（`added_at`），否则多设备
+    /// 拉到的条目全显示「同步时刻」而不是真实保存时间。None = 现在。
+    pub fn add_failed_with(
+        &self,
+        url: &str,
+        added_at: Option<i64>,
+    ) -> Result<ReadingArticleDetail> {
         let url = normalize_url(url)?;
         if let Some(existing) = self.find_by_url(&url)? {
             return self.get(&existing);
@@ -704,10 +714,22 @@ impl ReadingStore {
         connection.execute(
             "INSERT INTO articles (id, url, title, content_html, added_at, parse_status)
              VALUES (?1, ?2, ?3, '', ?4, 'failed')",
-            params![id, url, host_of(&url), now_ms()],
+            params![id, url, host_of(&url), added_at.unwrap_or_else(now_ms)],
         )?;
         drop(connection);
         self.get(&id)
+    }
+
+    /// 同步修复：把条目的保存时间收敛到较早值（只在能变早时更新）。
+    /// 历史同步曾把 added_at 重置成同步时刻，这里由上行兜底修回。
+    pub fn heal_added_at(&self, id: &str, added_at: i64) -> Result<ReadingArticle> {
+        let connection = self.connect()?;
+        connection.execute(
+            "UPDATE articles SET added_at = ?2 WHERE id = ?1 AND added_at > ?2",
+            params![id, added_at],
+        )?;
+        drop(connection);
+        Ok(self.get(id)?.article)
     }
 
     /// 收藏优先：先以 `pending` 入列，返回毫秒级；正文由调用方在后台线程抓取，
@@ -906,6 +928,7 @@ impl ReadingStore {
         &self,
         detail: &ReadingArticleDetail,
         base: &str,
+        token: Option<&str>,
     ) -> Result<ReadingArticleDetail> {
         let url = normalize_url(&detail.article.url)?;
         let base = base.trim().trim_end_matches('/');
@@ -915,14 +938,22 @@ impl ReadingStore {
                 return Ok(existing);
             }
             let image_dir = self.image_dir(&existing_id);
-            let content_html =
-                localize_remote_images(&detail.content_html, base, &detail.article.id, &image_dir);
-            let cover_file = remote_cover_file(detail, base, &image_dir);
+            let content_html = localize_remote_images(
+                &detail.content_html,
+                base,
+                &detail.article.id,
+                &image_dir,
+                token,
+            );
+            let cover_file = remote_cover_file(detail, base, &image_dir, token);
+            // 本地时间比服务器旧（例如服务器 stub 是另一台设备后来补的）时保住
+            // 较早的保存时间；同步后两侧 added_at 收敛到同一个最早值。
+            let added_at = existing.article.added_at.min(detail.article.added_at);
             let connection = self.connect()?;
             connection.execute(
                 "UPDATE articles SET title = ?2, site_name = ?3, excerpt = ?4, byline = ?5,
                         cover_file = ?6, content_html = ?7, markdown = ?8, word_count = ?9,
-                        reading_minutes = ?10, parse_status = 'ok', parse_error = '',
+                        reading_minutes = ?10, added_at = ?11, parse_status = 'ok', parse_error = '',
                         parse_attempts = 0, parse_retry_at = NULL
                  WHERE id = ?1",
                 params![
@@ -936,6 +967,7 @@ impl ReadingStore {
                     detail.markdown,
                     detail.article.word_count,
                     detail.article.reading_minutes,
+                    added_at,
                 ],
             )?;
             drop(connection);
@@ -949,9 +981,14 @@ impl ReadingStore {
             id = new_id();
         }
         let image_dir = self.image_dir(&id);
-        let content_html =
-            localize_remote_images(&detail.content_html, base, &detail.article.id, &image_dir);
-        let cover_file = remote_cover_file(detail, base, &image_dir);
+        let content_html = localize_remote_images(
+            &detail.content_html,
+            base,
+            &detail.article.id,
+            &image_dir,
+            token,
+        );
+        let cover_file = remote_cover_file(detail, base, &image_dir, token);
         let has_body = detail.article.word_count > 0 || !detail.content_html.trim().is_empty();
         let parse_error = if has_body {
             String::new()
@@ -3887,6 +3924,7 @@ fn localize_remote_images(
     base: &str,
     server_id: &str,
     image_dir: &Path,
+    token: Option<&str>,
 ) -> String {
     let Ok(pattern) = Regex::new(r#"src="images/([^"]+)""#) else {
         return content_html.to_string();
@@ -3908,7 +3946,7 @@ fn localize_remote_images(
         .collect();
     if !missing.is_empty() {
         if let Some(client) = remote_image_client() {
-            download_remote_images(&client, base, server_id, image_dir, &missing);
+            download_remote_images(&client, base, server_id, image_dir, &missing, token);
         }
     }
     let mut result = content_html.to_string();
@@ -3930,6 +3968,7 @@ fn remote_cover_file(
     detail: &ReadingArticleDetail,
     base: &str,
     image_dir: &Path,
+    token: Option<&str>,
 ) -> Option<String> {
     let file = Path::new(detail.article.cover_path.as_deref()?)
         .file_name()?
@@ -3943,6 +3982,7 @@ fn remote_cover_file(
             &detail.article.id,
             image_dir,
             std::slice::from_ref(&file),
+            token,
         );
     }
     image_dir.join(&file).exists().then_some(file)
@@ -3966,6 +4006,7 @@ fn download_remote_images(
     server_id: &str,
     image_dir: &Path,
     files: &[String],
+    token: Option<&str>,
 ) {
     if files.is_empty() {
         return;
@@ -3981,7 +4022,14 @@ fn download_remote_images(
                     return;
                 };
                 let url = format!("{base}/images/{server_id}/{file}");
-                let Ok(response) = client.get(&url).send() else {
+                // /images 决策⑩后要账号令牌：不带 Bearer 的下载会整批 401，
+                // 同步下行（正文图 + 封面）全部落空。
+                let mut request = client.get(&url);
+                if let Some(token) = token {
+                    request =
+                        request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+                }
+                let Ok(response) = request.send() else {
                     continue;
                 };
                 if !response.status().is_success() {
@@ -5739,7 +5787,9 @@ mod reading_context_tests {
             "https://example.com/pulled",
             "<p>服务器正文</p>",
         );
-        let saved = store.save_pulled(&detail, "http://127.0.0.1:9").unwrap();
+        let saved = store
+            .save_pulled(&detail, "http://127.0.0.1:9", None)
+            .unwrap();
         assert_eq!(saved.article.id, "srv00001");
         assert_eq!(saved.content_html, "<p>服务器正文</p>");
         assert_eq!(saved.article.parse_status, "ok");
@@ -5756,7 +5806,9 @@ mod reading_context_tests {
                 },
             )
             .unwrap();
-        let again = store.save_pulled(&detail, "http://127.0.0.1:9").unwrap();
+        let again = store
+            .save_pulled(&detail, "http://127.0.0.1:9", None)
+            .unwrap();
         assert_eq!(again.article.id, "srv00001");
         assert_eq!(again.context.saved_reason, "本地改过");
         assert_eq!(store.list().unwrap().len(), 1);
@@ -5767,7 +5819,9 @@ mod reading_context_tests {
         let (_d, store) = store();
         let mut stub = remote_detail("srv00002", "https://example.com/later", "");
         stub.article.parse_error = "参数错误".into();
-        let stub = store.save_pulled(&stub, "http://127.0.0.1:9").unwrap();
+        let stub = store
+            .save_pulled(&stub, "http://127.0.0.1:9", None)
+            .unwrap();
         assert_eq!(stub.article.parse_status, "failed");
         assert_eq!(stub.article.parse_error, "参数错误");
         assert_eq!(stub.article.word_count, 0);
@@ -5778,7 +5832,9 @@ mod reading_context_tests {
         );
 
         let full = remote_detail("srv00002", "https://example.com/later", "<p>补好的正文</p>");
-        let filled = store.save_pulled(&full, "http://127.0.0.1:9").unwrap();
+        let filled = store
+            .save_pulled(&full, "http://127.0.0.1:9", None)
+            .unwrap();
         assert_eq!(filled.article.id, stub.article.id);
         assert_eq!(filled.article.parse_status, "ok");
         assert_eq!(filled.content_html, "<p>补好的正文</p>");
@@ -5834,7 +5890,7 @@ mod reading_context_tests {
             "https://example.com/img",
             r#"<p>带图正文</p><img src="images/1.jpg">"#,
         );
-        let saved = store.save_pulled(&detail, &base).unwrap();
+        let saved = store.save_pulled(&detail, &base, None).unwrap();
         assert!(saved.content_html.contains(r#"src="images/1.jpg""#));
         let file = Path::new(&saved.image_dir).join("1.jpg");
         assert_eq!(fs::read(file).unwrap(), png);
@@ -5848,7 +5904,9 @@ mod reading_context_tests {
             "https://example.com/img2",
             r#"<p>带图正文</p><img src="images/1.jpg">"#,
         );
-        let saved = store.save_pulled(&detail, "http://127.0.0.1:9").unwrap();
+        let saved = store
+            .save_pulled(&detail, "http://127.0.0.1:9", None)
+            .unwrap();
         assert!(saved
             .content_html
             .contains(r#"src="http://127.0.0.1:9/images/srv00003/1.jpg""#));

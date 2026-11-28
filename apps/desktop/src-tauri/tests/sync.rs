@@ -43,13 +43,13 @@ fn server_bin() -> std::path::PathBuf {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.ancestors().nth(3).expect("workspace root");
     let bin = root.join("target/debug/virgo-sync");
-    if !bin.exists() {
-        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-            .args(["build", "-p", "sync-server", "--locked", "--quiet"])
-            .status()
-            .expect("cargo build sync-server");
-        assert!(status.success(), "failed to build virgo-sync for the test");
-    }
+    // 总是构建一次：fresh 时是 no-op。只做「存在性」检查会用上陈旧二进制
+    // （改动只落在 lib 时，bin 不会自动重编），server 行为与被测代码脱节。
+    let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "-p", "sync-server", "--locked", "--quiet"])
+        .status()
+        .expect("cargo build sync-server");
+    assert!(status.success(), "failed to build virgo-sync for the test");
     bin
 }
 
@@ -146,14 +146,17 @@ fn sync_roundtrip_between_local_store_and_server() {
     let _server = spawn_server(server_dir.path(), port, &signing);
     let base = format!("http://127.0.0.1:{port}");
 
-    // 服务器侧已有一篇（解析会失败，stub 不影响对账）。
+    // 服务器侧已有一篇（解析会失败，stub 不影响对账）；保存时间是 2023-11-14
+    // 附近的固定值，验证下行条目保留原 added_at 而不是「同步时刻」。
+    let server_added_at = 1_699_940_000_000i64;
     let response = post_json(
         port,
         "/links",
         &token,
         serde_json::json!({
             "url": "https://server-only.example/b",
-            "context": { "personal_notes": "服务器侧备注" }
+            "context": { "personal_notes": "服务器侧备注" },
+            "addedAt": server_added_at
         }),
     );
     assert!(
@@ -185,6 +188,11 @@ fn sync_roundtrip_between_local_store_and_server() {
         .expect("pulled article");
     let detail = store.get(&pulled.id).expect("detail");
     assert_eq!(detail.context.personal_notes, "服务器侧备注");
+    // 决策⑩回归：下行保留服务器上的保存时间（此前会变成「同步时刻」）。
+    assert_eq!(
+        pulled.added_at, server_added_at,
+        "pulled added_at must survive"
+    );
 
     // 上行：本地独有的 URL 出现在服务器，备注随行。
     let urls = server_urls(port, &token);

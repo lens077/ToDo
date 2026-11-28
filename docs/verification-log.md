@@ -1502,3 +1502,13 @@ file=…/images/<id>/cover.jpg size=843848
 7. **部署已执行（2026-11-28，本机 + node4）**：①Secret 替换——`todo/todo-sync-token` 删旧 `VIRGO_SYNC_TOKEN` 键、写入 `SYNC_TOKEN_PUBKEY`（从 `virgo` ns 的 virgo-auth Pod `tail -c 32 /etc/virgo-auth/token.ed25519 | base64` 派生，公钥与私钥比对一致）；②镜像——本机 docker daemon 未运行，改走既有 node4 路径：rsync 源码到 `/srv/todo-sync/` → `docker buildx build --platform linux/amd64 --push` → `ccr.ccs.tencentyun.com/sumery/todo-sync-api:a75aec3@sha256:8b1c6c13c6ab7eeb9f9b5c29fff5efaebe25597a7a064e3f16367784de026482`；③values-prod tag 回写 `a75aec3@sha256:8b1c…`（commit `07e0767`）推 GitLab main，ArgoCD 3 分钟内自动同步，`todo/todo-sync` rollout 到新镜像且 ready=1。
 8. **线上验证（公网端点 todo-sync.apikv.com）**：`/healthz` 200；无令牌 401、垃圾令牌 401 且文案来自新验签模块（`令牌格式错误：缺少 . 分隔`）；用真实 virgo-auth 私钥签发 sub=selftest 的账号令牌走完整链路——`/links` 201、`/articles` 200、detail 备注随行、`/images` 无令牌 401、`DELETE` 204 清场。**共享 token 退役生效，线上已是账号级鉴权 + 按 sub 分库。**
 9. **剩余用户动作**：①手机安装新 APK（`dist/virgo-0.1.2-arm64-release-signed.apk`）；②桌面端重启到新代码（登录态在内存，刷新循环会自动续令牌，watch 随凭据恢复自动重连）；③首次对账：桌面登录后会把本地全库推到新账号目录 `library/<base64url(sub)>/`（旧单库数据不自动迁移）。virgo-auth 本身无需重新部署（deployed 版仍在发 syncToken 字段，无消费者，无害）。
+
+## 2026-11-28 同步体验批次（登录页图标/对账按钮/时间保留/同步图片/日期美化）
+
+1. **登录成功页**：`loopback_page` 的金色圆点换 Virgo 应用图标（`include_bytes!("../icons/128x128.png")` ≈12.7KB → data URI，72px 圆角展示；失败页保持红点）。
+2. **同步面板按钮**：立即对账（`.reading-sync__run`，琥珀 wash）与取消（text-action）统一 28px 高、圆角 chip、flex 对齐。
+3. **同步时间**：根因三层——push 不带 added_at、决策⑩服务器库新建、stub `added_at=now`。修复：push body 带 `addedAt`；服务器 `SaveLinkInput.addedAt`（serde rename——第一版忘 rename 被 JSON 的 camelCase 打回）；`add_failed_with` 继承、`heal_added_at`（min 语义）；push/pull 过滤器加「added_at 不一致」分支（重推/重拉一次收敛）；`save_pulled` UPDATE 加 `min(local, server)`。历史脏数据自愈链路：桌面真实时间推上 → 服务器 min 修复 → 手机 mismatch 重拉修复。集成测试断言「下行 added_at == 服务器保存值」。
+4. **同步图片**：`/images` 收进鉴权（决策⑩）后，`save_pulled` 的图片/封面下载没带 Bearer 的回归——token 贯穿 `localize_remote_images` / `remote_cover_file` / `download_remote_images`（按请求加 `Authorization: Bearer`）。
+5. **日期美化**：`relativeTimeWithDate`（≥1 天 → 「29 天前（8月27日）」，跨年带年份；当天以内不变）——文章卡与随记卡 meta 生效。
+6. **验证**：todo-core 212 passed、sync-server 13 passed、`--test sync` 集成 roundtrip（含 added_at 断言）绿、tsc 0 错、check-quick 87s 绿、APK 重建签名通过。手工验证：本地 virgo-sync + 真实私钥令牌，stub 继承 addedAt、min 收敛逐项确认。踩过的坑：①serde 字段名——JSON 是 `addedAt`，结构体忘 rename 反序列化成 None；②集成测试用陈旧 virgo-sync 二进制（server_bin 只查存在性）——改为总是 `cargo build -p sync-server`（fresh 时 no-op）；③loopback_page 的 BRAND_ICON_PNG 常量插进了 `#[cfg(not(target_os="android"))]` 门与函数之间，导致函数在 Android 目标脱门编译失败——cfg 归位后双目标过。
+7. **部署**：无服务端接口变更（`/links` 只新增可选字段），线上 a75aec3 兼容；无需重新部署。客户端体验修复随下次 APK/桌面构建生效。

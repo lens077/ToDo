@@ -226,6 +226,10 @@ struct SaveLinkInput {
     url: String,
     #[serde(default)]
     context: Option<ContextInput>,
+    /// 来源设备的保存时间（毫秒）。同步上行带上它，stub 不再被重置成
+    /// 「同步时刻」；已存在的条目只在能变早时更新（min 语义，收敛）。
+    #[serde(rename = "addedAt", default)]
+    added_at: Option<i64>,
 }
 
 /// Partial context: clients only send what they have. Missing fields are
@@ -265,10 +269,29 @@ async fn save_link(
         return Err(ApiError::bad_request("只接受 http/https 链接"));
     }
     let store = state.store(&sub.0);
+    // 合理界：不早于 0、不晚于当前时间 + 1 分钟（设备时钟漂移容差）。
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+    let added_at = input
+        .added_at
+        .filter(|value| *value > 0)
+        .map(|value| value.min(now + 60_000));
     let mut detail = {
         let store = store.clone();
-        blocking(move || store.add_failed(&url)).await?
+        blocking(move || store.add_failed_with(&url, added_at)).await?
     };
+    // 已存在的条目只把保存时间往早修（min 语义）：修复历史同步把 added_at
+    // 重置成同步时刻的行，收敛后推送过滤不再命中。
+    if let Some(added_at) = added_at {
+        if detail.article.added_at > added_at {
+            let store = store.clone();
+            let id = detail.article.id.clone();
+            let article = blocking(move || store.heal_added_at(&id, added_at)).await?;
+            detail.article = article;
+        }
+    }
     if let Some(context) = input.context {
         let store = store.clone();
         let id = detail.article.id.clone();

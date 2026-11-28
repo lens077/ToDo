@@ -2695,6 +2695,11 @@
 /* 手工 token 表单已删除（同步绑定账号）；hint 说明账号级自动同步的状态。 */
 .reading-sync__hint { color: var(--ink-3); font-size: 11.5px; line-height: 1.5; }
 .reading-sync__actions { display: flex; align-items: center; gap: 8px; }
+.reading-sync__actions > button { min-height: 28px; padding: 0 10px; border-radius: var(--radius-control); font-size: 12.5px; font-weight: 500; }
+.reading-sync__run { color: var(--accent-deep); background: var(--accent-wash); border: 1px solid var(--accent-wash-2); }
+.reading-sync__run:hover:not(:disabled) { background: var(--accent-wash-2); }
+.reading-sync__run:disabled { color: var(--ink-3); background: var(--panel-2); border-color: var(--hairline); }
+.reading-sync__cancel { min-height: 28px; padding: 0 10px; }
 .reading-sync__report { color: var(--ink-2); font-size: 12px; }
 .reading-sync__error { color: var(--danger); font-size: 12px; }
 .reading-sync__state { color: var(--ink-3); font-size: 12px; }

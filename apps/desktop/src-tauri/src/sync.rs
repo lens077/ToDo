@@ -133,10 +133,15 @@ where
         .map(|article| (article.url.clone(), article))
         .collect();
 
-    // 上行：本地有、服务器没有 → stub + context（服务器后台解析）。
+    // 上行：本地有、服务器没有 → stub + context（服务器后台解析）；
+    // 服务器有但保存时间不一致 → 带 addedAt 重推一次（决策⑩前的同步把
+    // added_at 重置成了同步时刻，这里把真实保存时间修回去，修完即收敛）。
     let mut local_only: Vec<&ReadingArticle> = local
         .values()
-        .filter(|article| !server.contains_key(&article.url))
+        .filter(|article| match server.get(&article.url) {
+            None => true,
+            Some(remote) => remote.added_at != article.added_at,
+        })
         .collect();
     local_only.sort_by_key(|article| std::cmp::Reverse(article.added_at));
     for (index, article) in local_only.iter().enumerate() {
@@ -158,7 +163,11 @@ where
                 continue;
             }
         };
-        let body = serde_json::json!({ "url": url, "context": context_json(&detail.context) });
+        let body = serde_json::json!({
+            "url": url,
+            "context": context_json(&detail.context),
+            "addedAt": detail.article.added_at,
+        });
         let outcome = client
             .post(format!("{base}/links"))
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
@@ -175,7 +184,8 @@ where
         }
     }
 
-    // 下行：服务器有、本地没有；或本地只有空壳而服务器已经解析出正文。
+    // 下行：服务器有、本地没有；本地只有空壳而服务器已经解析出正文；
+    // 或保存时间不一致（修复历史同步把 added_at 重置成同步时刻的行）。
     // 正文与图片直接取自服务器，本地不再重抓原站。详情请求用一个小
     // worker 池并发跑（冷同步时大头是网络往返），入库各自开连接、由
     // SQLite 的 WAL + busy_timeout 兜底串行化。
@@ -183,7 +193,10 @@ where
         .values()
         .filter(|article| match local.get(&article.url) {
             None => true,
-            Some(existing) => existing.word_count == 0 && article.word_count > 0,
+            Some(existing) => {
+                (existing.word_count == 0 && article.word_count > 0)
+                    || existing.added_at != article.added_at
+            }
         })
         .collect();
     pending.sort_by_key(|article| std::cmp::Reverse(article.added_at));
@@ -248,7 +261,7 @@ where
                         continue;
                     }
                 };
-                if let Err(error) = store.save_pulled(&detail, base) {
+                if let Err(error) = store.save_pulled(&detail, base, Some(token)) {
                     pull_errors
                         .lock()
                         .unwrap()

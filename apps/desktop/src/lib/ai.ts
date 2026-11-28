@@ -194,6 +194,24 @@ export function relativeTime(eventAt: number, now = Date.now()): string {
     : new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' }).format(date);
 }
 
+/**
+ * 列表卡片用的日期：相对时间在右附上具体日期——「29 天前（8月27日）」。
+ * 当天以内（刚刚/N 分钟前/N 小时前/昨天）保持原样，不加括号。
+ */
+export function relativeTimeWithDate(eventAt: number, now = Date.now()): string {
+  const relative = relativeTime(eventAt, now);
+  const delta = Math.max(0, now - eventAt);
+  if (delta < 24 * 60 * 60_000) return relative;
+  const date = new Date(eventAt);
+  if (Number.isNaN(date.getTime())) return relative;
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  const absolute = new Intl.DateTimeFormat(
+    'zh-CN',
+    sameYear ? { month: 'long', day: 'numeric' } : { year: 'numeric', month: 'long', day: 'numeric' },
+  ).format(date);
+  return `${relative}（${absolute}）`;
+}
+
 export function absoluteTime(eventAt: number): string {
   const date = new Date(eventAt);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { hour12: false });

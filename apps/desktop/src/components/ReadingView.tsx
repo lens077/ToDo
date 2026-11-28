@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { InboxKindFilter, ReadingModel } from '../hooks/useReading';
-import { absoluteTime, relativeTime } from '../lib/ai';
+import { absoluteTime, relativeTime, relativeTimeWithDate } from '../lib/ai';
 import {
   BATCH_SCOPE_LABEL,
   extractBatchUrls,
@@ -123,7 +123,7 @@ function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRe
             )}
             <span aria-hidden="true">·</span>
             <time dateTime={new Date(article.added_at).toISOString()} title={absoluteTime(article.added_at)}>
-              {relativeTime(article.added_at)}
+              {relativeTimeWithDate(article.added_at)}
             </time>
             {article.annotation_count > 0 && (
               <>
@@ -252,7 +252,7 @@ function NoteCard({
           {article.excerpt && <span className="reading-card__excerpt">{article.excerpt}</span>}
           <span className="reading-card__meta">
             <time dateTime={new Date(article.updated_at ?? article.added_at).toISOString()} title={absoluteTime(article.updated_at ?? article.added_at)}>
-              {relativeTime(article.updated_at ?? article.added_at)}
+              {relativeTimeWithDate(article.updated_at ?? article.added_at)}
             </time>
             {article.updated_at !== null && article.updated_at !== article.added_at && (
               <>
@@ -987,11 +987,11 @@ function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boole
               : '同步已绑定账号：登录后自动对账，令牌随账号刷新自动续期'}
           </span>
           <span className="reading-sync__actions">
-            <button type="button" disabled={busy} onClick={() => void run()}>
+            <button type="button" className="reading-sync__run" disabled={busy} onClick={() => void run()}>
               立即对账
             </button>
             {busy && (
-              <button type="button" className="text-action" onClick={() => void cancelSync()}>
+              <button type="button" className="text-action reading-sync__cancel" onClick={() => void cancelSync()}>
                 取消
               </button>
             )}
