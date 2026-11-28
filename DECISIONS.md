@@ -294,3 +294,15 @@
 - **保存路径保留但降级**：分享入口「保存到 Virgo」仍把链接落库（秒回入列，解析可能失败——链接是持久的，可换网络/在桌面端重试解析），不做「存了就必须解析成功」的承诺。
 - **验证码代解不做**：`secitptpage/verify.html` 检测后只报「微信返回了安全验证页，请稍后重试」，让用户换网络或直接浏览器打开，不尝试自动化通过。
 - **回开条件**：若未来要重试抓取，前提是拿到真实微信会话上下文（如用户主动授权的登录态），且逐篇、限速、可退出；任何无上下文的批量抓取都不再做。桌面短链解析确认弹窗不在本决策约束内（可用且有价值）。
+
+## 决策⑩:todo-sync 账号级鉴权 —— 彻底退役共享 VIRGO_SYNC_TOKEN(2026-11-28 用户拍板,一步到位)
+
+对应 `TODO.md` `c2tfxz`。决策⑨/账号化改造后,客户端不再有人工 token 入口,但 wire 上仍是静态共享值。拍板:**不做过渡期、不考虑应用版本兼容**(未发布),服务端与客户端一步切到账号令牌。
+
+- **凭据模型**:virgo-auth 的账号令牌(Ed25519 `base64url(payload).base64url(sig)`,payload 含 `sub`/设备指纹/`exp`,12h TTL)本身就是同步凭据。sync-server 用同源公钥验签(`SYNC_TOKEN_PUBKEY` env,公钥 = virgo-auth `TOKEN_KEY_FILE` 末 32 字节,`make sync-secret` 从 virgo-auth Pod 派生),从令牌取 `sub`,不再有任何共享值。
+- **数据按账号分库**:`SyncState` 单库改 `library/<base64url(sub)>/` 一账号一目录(ReadingStore 目录型天然可分;Casdoor sub 可能带 `/`、`|`,base64url 编码保路径安全且确定性)。SSE 广播带 sub、订阅按账号过滤;`/images` 一并收进鉴权(原来裸挂 ServeDir 无鉴权),文件按 sub 解析、路径段白名单防穿越。存量单库不自动迁移:桌面端首次对账会把本地全库推上去,或运维一次性 `mv` 旧库到 `library/<部署者 sub 编码>/`。
+- **客户端**:Rust `auth.rs sync_credentials` 直接返回 `{ base, token: session.token }`;未登录/解绑/令牌将过期 → 无凭据,前端停掉 watch 连接。令牌 12h 由刷新循环续期,凭据键变化自动重建连接。d5v5n3 曾做的「virgo-auth 下发 syncToken」桥接随一步到位立即退役(Go 端已删)。
+- **验证码/proof 防令牌拷贝**:二期(与 imgproxy 的 device proof 同款),sync-server 第一道防线是 12h TTL + 设备绑定令牌。
+- **sync-web(网页端)**:粘贴 token 的流程对新服务端 401,本期不迁移(移动端/桌面是主入口),迁移列 T3 后续;`VIRGO_SYNC_WEB_DIR` 服务端能力保留。
+- **部署顺序(必须)**:①`make sync-secret`(派生公钥写 Secret)→ ②部署新 virgo-sync(ArgoCD 改 image.tag)→ ③安装新客户端 APK。乱序=旧客户端 401。客户端旧版本连新服务端会 401(未发布,无兼容负担)。
+- **回开条件**:若需要「无账号的机器间同步」再议(可加服务端本地旁路,不回共享 token)。

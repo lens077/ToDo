@@ -35,7 +35,7 @@ import { SourceControls, SourcePreview } from './components/SourceControls';
 import { SourceEnrollmentDialog } from './components/SourceEnrollmentDialog';
 import { BatchAdoptDialog } from './components/BatchAdoptDialog';
 import { commitSourceEnrollment, filterSnapshotBySources, useSourceEnrollment } from './lib/sourceEnrollment';
-import { readSyncConfig, startSyncWatcher } from './lib/readingSync';
+import { startSyncWatcher, stopSyncWatcher } from './lib/readingSync';
 import { reading, type SharedOpenPayload } from './lib/reading';
 import { authBridge } from './lib/auth';
 import { markAgentHintDismissed, wasAgentHintDismissed } from './lib/onboardingHints';
@@ -81,27 +81,27 @@ export function App() {
   React.useEffect(() => {
     trackView(`/${activeView}`);
   }, [activeView]);
-  // 自动对账（账号级）：登录后授权服务下发同步凭据（virgo-auth 随激活/刷新
-  // 响应带 syncToken/syncBase），交给 Rust 常驻线程保持 /stream 长连接。
-  // 未登录或服务端未配置同步时退回 localStorage 里的旧配置兜底（只读过渡，
-  // 手工 token 配置入口已删除）。登录/刷新后凭据变了就接管连接；凭据没变
-  // （同步令牌是服务端静态值）不打断现有连接。
+  // 自动对账（决策⑩，一步到位）：账号令牌即同步凭据。登录且有新鲜令牌时
+  // 交给 Rust 常驻线程保持 /stream 长连接；未登录/解绑/过期瞬间凭据为空，
+  // 停掉连接。凭据（令牌随刷新轮换）变了就接管连接；刷新循环只在临近过期
+  // 时续期，连接不会被高频重建。
   React.useEffect(() => {
     let appliedKey: string | null = null;
-    const startWith = async (target: { base: string; token: string }) => {
-      appliedKey = `${target.base}|${target.token}`;
-      await startSyncWatcher(target).catch(() => {});
-    };
     const connect = async () => {
       const creds = await authBridge.syncCredentials().catch(() => null);
       if (creds) {
         const key = `${creds.base}|${creds.token}`;
-        if (key !== appliedKey) await startWith(creds);
+        if (key !== appliedKey) {
+          appliedKey = key;
+          await startSyncWatcher(creds).catch(() => {});
+        }
         return;
       }
-      if (appliedKey !== null) return;
-      const legacy = readSyncConfig();
-      if (legacy) await startWith(legacy);
+      // 未登录 / 解绑 / 令牌将过期：没有可用的账号凭据就不再保持连接。
+      if (appliedKey !== null) {
+        appliedKey = null;
+        await stopSyncWatcher().catch(() => {});
+      }
     };
     void connect();
     const unlistenAuth = authBridge.subscribe(() => {

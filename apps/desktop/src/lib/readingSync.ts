@@ -2,14 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 /**
- * 桌面阅读库 ↔ todo-sync 服务器的自动对账。
+ * 桌面阅读库 ↔ todo-sync 服务器的自动对账（决策⑩：凭据 = 账号令牌）。
  *
- * 配置与网页端 sync-web 共用 `virgo-sync-config`。桌面侧把配置交给 Rust 的
- * 常驻线程：它保持 `/stream` 长连接，连上就先跑一次全量对账（离线期间写入的
- * 条目在这一步补推），之后每个 change 事件触发一次；断开则按 5s→60s 退避重试。
+ * 前端把凭据交给 Rust 的常驻线程：它保持 `/stream` 长连接，连上就先跑一次
+ * 全量对账（离线期间写入的条目在这一步补推），之后每个 change 事件触发一次；
+ * 断开则按 5s→60s 退避重试。手工 token 配置（virgo-sync-config）已退役。
  */
-export const SYNC_CONFIG_KEY = 'virgo-sync-config';
-
 export interface SyncConfig {
   base: string;
   token: string;
@@ -43,23 +41,6 @@ export interface LinkStatus {
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
-
-export function readSyncConfig(): SyncConfig | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(SYNC_CONFIG_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { base?: unknown; token?: unknown };
-    const base = typeof parsed.base === 'string' ? parsed.base.trim() : '';
-    const token = typeof parsed.token === 'string' ? parsed.token.trim() : '';
-    return base && token ? { base, token } : null;
-  } catch {
-    return null;
-  }
-}
-
-// 手工 token 配置的写入/清除已删除（同步绑定账号，凭据由授权服务下发）；
-// readSyncConfig 保留为旧配置的只读兜底，存量用户升级后仍能自动对账。
 
 /** 交给 Rust 常驻线程；重复调用会以新配置重启连接。 */
 export async function startSyncWatcher(config: SyncConfig): Promise<void> {

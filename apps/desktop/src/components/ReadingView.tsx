@@ -33,7 +33,6 @@ import {
   isTauriRuntime,
   linkLabel,
   onSyncEvents,
-  readSyncConfig,
   type LinkStatus,
   type SyncProgress,
   type SyncReport,
@@ -935,11 +934,11 @@ function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boole
     if (busy) return;
     setBusy(true);
     setError(null);
-    // 凭据账号级优先，旧的 localStorage 配置只读兜底（手工入口已删）。
-    const config = (await authBridge.syncCredentials().catch(() => null)) ?? readSyncConfig();
+    // 决策⑩：凭据就是账号令牌；未登录时没有对账可言。
+    const config = await authBridge.syncCredentials().catch(() => null);
     if (!config) {
       setBusy(false);
-      setError('还没有同步凭据：登录后自动同步，或等服务端配置下发');
+      setError('未登录：登录后自动同步文章列表');
       return;
     }
     try {
@@ -984,8 +983,8 @@ function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boole
         <span className="reading-sync__panel">
           <span className="reading-sync__hint">
             {signedIn === false
-              ? '未登录：登录后自动同步文章列表，无需配置 token'
-              : '同步已绑定账号：登录后自动对账，无需配置 token'}
+              ? '未登录：登录后自动同步文章列表（绑定账号，无需配置 token）'
+              : '同步已绑定账号：登录后自动对账，令牌随账号刷新自动续期'}
           </span>
           <span className="reading-sync__actions">
             <button type="button" disabled={busy} onClick={() => void run()}>

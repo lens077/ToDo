@@ -22,6 +22,8 @@ SYNC_IMAGE ?= ccr.ccs.tencentyun.com/sumery/todo-sync-api
 SYNC_TAG ?= $(shell git rev-parse --short HEAD)
 SYNC_CHART_DIR ?= apps/sync-server/deploy/chart/todo-sync
 SYNC_NAMESPACE ?= todo
+# virgo-auth 所在命名空间：sync-secret 从它的 Pod 派生令牌公钥。
+AUTH_NAMESPACE ?= virgo
 
 # Trae 部署平台（预览/分享用）：CLI 由 Trae 的 deployment 插件提供，
 # 只在 Trae 会话的终端里带凭据与会话上下文，会话外的 shell 会被预检拦下。
@@ -193,14 +195,17 @@ sponsor-argo-apply: ## Register the sponsor-api ArgoCD application
 	kubectl apply -f deploy/argocd/application-sponsor-api.yaml
 
 # 链接库同步服务（todo namespace，todo-sync.apikv.com）。一次性前置：
-#   make sync-secret     创建命名空间与随机 token Secret
+#   make sync-secret     创建命名空间与公钥 Secret（决策⑩：共享 token 退役，
+#                        公钥取 virgo-auth 私钥文件的末 32 字节）
 sync-secret:
 	kubectl get namespace $(SYNC_NAMESPACE) >/dev/null 2>&1 || kubectl create namespace $(SYNC_NAMESPACE)
 	@if kubectl -n $(SYNC_NAMESPACE) get secret todo-sync-token >/dev/null 2>&1; then \
 	  echo "secret todo-sync-token 已存在，跳过（不覆盖）"; \
 	else \
+	  pubkey=$$(kubectl -n $(AUTH_NAMESPACE) exec deploy/virgo-auth -- \
+	    tail -c 32 /etc/virgo-auth/token.ed25519 | base64) && \
 	  kubectl -n $(SYNC_NAMESPACE) create secret generic todo-sync-token \
-	    --from-literal=VIRGO_SYNC_TOKEN="$$(openssl rand -hex 32)"; \
+	    --from-literal=SYNC_TOKEN_PUBKEY="$$pubkey"; \
 	fi
 
 sync-image: ## Build & push the virgo-sync image to TCR (amd64)

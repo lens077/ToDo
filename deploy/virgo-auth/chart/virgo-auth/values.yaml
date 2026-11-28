@@ -22,8 +22,6 @@ config:
   tokenTTL: 12h
   # 桌面端登录后回跳的自定义 scheme。
   clientScheme: virgo://auth
-  # 账号级同步：阅读库自动对账的 todo-sync 地址（凭据本体在 Secret 的 sync-token）。
-  syncBase: https://todo-sync.apikv.com
 
 # 环境变量与密钥：默认由集群里的 Secret 提供（kubectl 建，不进 Git）。
 secret:

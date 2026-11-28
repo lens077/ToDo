@@ -75,7 +75,9 @@ spec:
               value: "0.0.0.0:{{ .Values.config.port }}"
             - name: VIRGO_SYNC_DATA_DIR
               value: {{ .Values.config.dataDir | quote }}
-            - name: VIRGO_SYNC_TOKEN
+            # 决策⑩：共享静态 token 退役，改为 virgo-auth 的 Ed25519 公钥
+            # 验签（值 = TOKEN_KEY_FILE 末 32 字节的 base64，见 values 注释）。
+            - name: SYNC_TOKEN_PUBKEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.tokenSecret.name }}

@@ -20,11 +20,17 @@ config:
   port: 8090
   dataDir: /data
 
-# VIRGO_SYNC_TOKEN 由外部 Secret 注入（不进 Git、不进 OpenBao——单用户
-# 个人服务，kubectl 创建即可，见 Makefile sync-k8s-deploy 的前置步骤）。
+# SYNC_TOKEN_PUBKEY 由外部 Secret 注入（不进 Git、不进 OpenBao——单用户
+# 个人服务，kubectl 创建即可）。决策⑩：共享静态 token 退役，改验 virgo-auth
+# 账号令牌；公钥 = virgo-auth 的 TOKEN_KEY_FILE 末 32 字节：
+#   kubectl create secret generic todo-sync-token \
+#     --from-file=SYNC_TOKEN_PUBKEY=<(tail -c 32 /etc/virgo-auth/token.ed25519 | base64)
+# 数据布局变更：库按账号分目录（/data/library/<base64url(sub)>/），升级后
+# 一次性把旧 /data 下的库 mv 到 library/<部署者 sub 的编码>，或让客户端
+# 重新对账推上去。
 tokenSecret:
   name: todo-sync-token
-  key: VIRGO_SYNC_TOKEN
+  key: SYNC_TOKEN_PUBKEY
 
 route:
   enabled: true

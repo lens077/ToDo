@@ -1,58 +1,91 @@
-//! virgo-sync — self-hosted sync/parse service for the personal reading
-//! library. The server is "a ReadingStore without a desktop": every capability
-//! (X/WeChat/readability parsing, context notes, progress) is reused from
-//! `todo-core`, this crate only adds the HTTP surface (see
-//! `docs/sync-server-spec.md`).
+//! virgo-sync: the todo-sync server library.
+//!
+//! 鉴权只认 virgo-auth 签发的账号令牌（Ed25519 验签，见 [`token`]），共享
+//! 静态 token 已退役。数据按账号（sub）分库：每个 sub 一个独立 `ReadingStore`
+//! 目录，SSE 变更广播也按 sub 过滤——多账号各同步各的，互不可见。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use axum::{
-    extract::{Path, Request, State},
+    extract::{Extension, Path as AxumPath, State},
     http::{header, HeaderMap, StatusCode},
-    middleware::{self, Next},
     response::{
-        sse::{Event, KeepAlive, Sse},
+        sse::{KeepAlive, Sse},
         IntoResponse, Response,
     },
     routing::{get, post},
     Json, Router,
 };
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::json;
 use todo_core::{ReadingArticleDetail, ReadingContextInput, ReadingStore};
-use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::{Stream, StreamExt};
 use tower_http::services::{ServeDir, ServeFile};
 
-/// Shared server state: the reading library plus the change broadcaster that
-/// SSE subscribers listen on.
+pub mod token;
+pub use token::{Claims, TokenError, TokenVerifier};
+
+/// 中间件验签成功后注入请求扩展的账号标识。
+#[derive(Clone, Debug)]
+pub struct AuthSub(pub String);
+
+/// Shared server state: one reading library per account (sub) plus the change
+/// broadcaster that SSE subscribers listen on.
 pub struct SyncState {
-    store: Arc<ReadingStore>,
-    events: tokio::sync::broadcast::Sender<()>,
+    root: PathBuf,
+    stores: Mutex<HashMap<String, Arc<ReadingStore>>>,
+    events: tokio::sync::broadcast::Sender<String>,
 }
 
 impl SyncState {
-    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            store: Arc::new(ReadingStore::new(root)),
+            root: root.into(),
+            stores: Mutex::new(HashMap::new()),
             events: tokio::sync::broadcast::channel(64).0,
         }
     }
 
-    fn broadcast(&self) {
+    /// 账号库目录：`<root>/library/<base64url(sub)>/`。Casdoor sub 可能带
+    /// `/`、`|` 等字符，不能直接当路径段；base64url 无填充编码既安全又
+    /// 确定性（同一 sub 永远映射到同一目录）。
+    fn sub_dir(sub: &str) -> String {
+        URL_SAFE_NO_PAD.encode(sub.as_bytes())
+    }
+
+    /// 该账号的阅读库（惰性创建；`ReadingStore` 只在调用时开 SQLite 连接，
+    /// Arc 缓存避免重复建目录）。
+    pub fn store(&self, sub: &str) -> Arc<ReadingStore> {
+        let dir = Self::sub_dir(sub);
+        let mut stores = self
+            .stores
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        stores
+            .entry(dir.clone())
+            .or_insert_with(|| Arc::new(ReadingStore::new(self.root.join("library").join(dir))))
+            .clone()
+    }
+
+    fn broadcast(&self, sub: &str) {
         // A send error only means no subscriber is listening; that is fine.
-        let _ = self.events.send(());
+        let _ = self.events.send(sub.to_string());
     }
 }
 
 pub fn build_router(
     state: Arc<SyncState>,
-    token: &str,
-    web_dir: Option<&std::path::Path>,
+    verifier: Arc<TokenVerifier>,
+    web_dir: Option<&Path>,
 ) -> Router {
-    let token = token.to_owned();
-    let images = state.store.root().join("images");
     // The API is token-gated; the static web client is not (it ships no
-    // data — the page itself asks for the token and calls the API).
+    // data — but its pasted-token flow predates account auth and no longer
+    // works against this server; see TODO c2tfxz T3 for its migration).
     let api = Router::new()
         .route("/healthz", get(healthz))
         .route("/articles", get(list_articles))
@@ -63,15 +96,16 @@ pub fn build_router(
         .route("/articles/{id}/refetch", post(refetch_article))
         .route("/links", post(save_link))
         .route("/stream", get(stream))
-        .layer(middleware::from_fn(
-            move |headers: HeaderMap, req: Request, next: Next| {
-                authorize(headers, req, next, token.clone())
+        // 图片按账号隔离：实际读取在 serve_image 里按 sub 解析到
+        // library/<b64(sub)>/images/<file>。
+        .route("/images/{*path}", get(serve_image))
+        .layer(axum::middleware::from_fn(
+            move |headers: HeaderMap, req: axum::extract::Request, next: axum::middleware::Next| {
+                authorize(headers, req, next, verifier.clone())
             },
         ))
         .with_state(state);
-    let mut app = Router::new()
-        .merge(api)
-        .nest_service("/images", ServeDir::new(images));
+    let mut app = Router::new().merge(api);
     if let Some(dir) = web_dir {
         let index = dir.join("index.html");
         // SPA fallback: unknown paths render the client, which routes
@@ -81,26 +115,42 @@ pub fn build_router(
     app
 }
 
-/// Bearer-token gate. `/healthz` stays open for k8s probes.
-async fn authorize(headers: HeaderMap, req: Request, next: Next, token: String) -> Response {
+/// Bearer-token gate: 验 virgo-auth 账号令牌，成功把 sub 注入扩展。
+/// `/healthz` stays open for k8s probes.
+async fn authorize(
+    headers: HeaderMap,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+    verifier: Arc<TokenVerifier>,
+) -> Response {
     if req.uri().path() == "/healthz" {
         return next.run(req).await;
     }
-    let authorized = headers
+    let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .map(|value| value == format!("Bearer {token}"))
-        .unwrap_or(false);
-    if authorized {
-        next.run(req).await
-    } else {
-        StatusCode::UNAUTHORIZED.into_response()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim);
+    let Some(bearer) = bearer.filter(|value| !value.is_empty()) else {
+        return unauthorized("缺少 Bearer 令牌");
+    };
+    match verifier.verify(bearer) {
+        Ok(claims) => {
+            req.extensions_mut()
+                .insert(AuthSub(claims.sub().to_string()));
+            next.run(req).await
+        }
+        Err(error) => unauthorized(&error.to_string()),
     }
+}
+
+fn unauthorized(message: &str) -> Response {
+    (StatusCode::UNAUTHORIZED, format!("{message}\n")).into_response()
 }
 
 /// Maps `todo-core` errors onto HTTP: missing articles are 404, client
 /// mistakes are 422, everything else is a 500 with the error text (single
-/// user, no error hiding).
+/// user per library, no error hiding).
 enum ApiError {
     Core(todo_core::Error),
     BadRequest(String),
@@ -155,17 +205,19 @@ async fn healthz() -> &'static str {
 
 async fn list_articles(
     State(state): State<Arc<SyncState>>,
+    Extension(sub): Extension<AuthSub>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let store = state.store.clone();
+    let store = state.store(&sub.0);
     let articles = blocking(move || store.list()).await?;
     Ok(Json(json!({ "articles": articles })))
 }
 
 async fn get_article(
     State(state): State<Arc<SyncState>>,
-    Path(id): Path<String>,
+    Extension(sub): Extension<AuthSub>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<ReadingArticleDetail>, ApiError> {
-    let store = state.store.clone();
+    let store = state.store(&sub.0);
     Ok(Json(blocking(move || store.get(&id)).await?))
 }
 
@@ -205,30 +257,35 @@ impl From<ContextInput> for ReadingContextInput {
 /// it to refresh once parsing lands.
 async fn save_link(
     State(state): State<Arc<SyncState>>,
+    Extension(sub): Extension<AuthSub>,
     Json(input): Json<SaveLinkInput>,
 ) -> Result<(StatusCode, Json<ReadingArticleDetail>), ApiError> {
     let url = input.url.trim().to_string();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(ApiError::bad_request("只接受 http/https 链接"));
     }
-    let store = state.store.clone();
-    let mut detail = blocking(move || store.add_failed(&url)).await?;
+    let store = state.store(&sub.0);
+    let mut detail = {
+        let store = store.clone();
+        blocking(move || store.add_failed(&url)).await?
+    };
     if let Some(context) = input.context {
-        let store = state.store.clone();
+        let store = store.clone();
         let id = detail.article.id.clone();
         detail = blocking(move || store.update_context(&id, &context.into())).await?;
     }
-    state.broadcast();
+    state.broadcast(&sub.0);
     // Background parse: the stub already answered the client; refetch fills
     // in title/content asynchronously and pings subscribers when it settles
     // (success or failure both change state — a failed parse keeps the URL
     // openable, per the 收藏优先 rule).
     let background = state.clone();
-    let store = state.store.clone();
+    let sub = sub.0.clone();
+    let store = state.store(&sub);
     let id = detail.article.id.clone();
     tokio::spawn(async move {
         let _ = tokio::task::spawn_blocking(move || store.refetch(&id)).await;
-        background.broadcast();
+        background.broadcast(&sub);
     });
     Ok((StatusCode::CREATED, Json(detail)))
 }
@@ -237,22 +294,24 @@ async fn save_link(
 /// response arrives when the (re)parse finished.
 async fn refetch_article(
     State(state): State<Arc<SyncState>>,
-    Path(id): Path<String>,
+    Extension(sub): Extension<AuthSub>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<ReadingArticleDetail>, ApiError> {
-    let store = state.store.clone();
+    let store = state.store(&sub.0);
     let detail = blocking(move || store.refetch(&id)).await?;
-    state.broadcast();
+    state.broadcast(&sub.0);
     Ok(Json(detail))
 }
 
 async fn put_context(
     State(state): State<Arc<SyncState>>,
-    Path(id): Path<String>,
+    Extension(sub): Extension<AuthSub>,
+    AxumPath(id): AxumPath<String>,
     Json(context): Json<ContextInput>,
 ) -> Result<Json<ReadingArticleDetail>, ApiError> {
-    let store = state.store.clone();
+    let store = state.store(&sub.0);
     let detail = blocking(move || store.update_context(&id, &context.into())).await?;
-    state.broadcast();
+    state.broadcast(&sub.0);
     Ok(Json(detail))
 }
 
@@ -265,13 +324,14 @@ struct ProgressInput {
 
 async fn put_progress(
     State(state): State<Arc<SyncState>>,
-    Path(id): Path<String>,
+    Extension(sub): Extension<AuthSub>,
+    AxumPath(id): AxumPath<String>,
     Json(input): Json<ProgressInput>,
 ) -> Result<Json<todo_core::ReadingArticle>, ApiError> {
-    let store = state.store.clone();
+    let store = state.store(&sub.0);
     let article =
         blocking(move || store.set_progress(&id, input.percent, input.anchor.as_deref())).await?;
-    state.broadcast();
+    state.broadcast(&sub.0);
     Ok(Json(article))
 }
 
@@ -282,44 +342,154 @@ struct ReadInput {
 
 async fn put_read(
     State(state): State<Arc<SyncState>>,
-    Path(id): Path<String>,
+    Extension(sub): Extension<AuthSub>,
+    AxumPath(id): AxumPath<String>,
     Json(input): Json<ReadInput>,
 ) -> Result<Json<todo_core::ReadingArticle>, ApiError> {
-    let store = state.store.clone();
+    let store = state.store(&sub.0);
     let article = blocking(move || store.set_read(&id, input.read)).await?;
-    state.broadcast();
+    state.broadcast(&sub.0);
     Ok(Json(article))
 }
 
 async fn remove_article(
     State(state): State<Arc<SyncState>>,
-    Path(id): Path<String>,
+    Extension(sub): Extension<AuthSub>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let store = state.store.clone();
+    let store = state.store(&sub.0);
     blocking(move || store.remove(&id)).await?;
-    state.broadcast();
+    state.broadcast(&sub.0);
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// SSE stream: one `change` event per mutation. Clients treat any event as
-/// "refetch everything" — the sync model is full-state reconciliation.
+/// SSE stream: one `change` event per mutation **of this account**. Clients
+/// treat any event as "refetch everything" — the sync model is full-state
+/// reconciliation, and events from other accounts never wake this stream.
 async fn stream(
     State(state): State<Arc<SyncState>>,
-) -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
+    Extension(sub): Extension<AuthSub>,
+) -> Sse<impl Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>> {
+    let sub = sub.0;
     let receiver = state.events.subscribe();
-    let events =
-        BroadcastStream::new(receiver).map(|_| Ok(Event::default().event("change").data("1")));
+    let events = BroadcastStream::new(receiver).filter_map(move |item| match item {
+        Ok(payload) if payload == sub => Some(Ok(axum::response::sse::Event::default()
+            .event("change")
+            .data("1"))),
+        _ => None,
+    });
     Sse::new(events).keep_alive(KeepAlive::default())
 }
 
+/// 图片按账号出：路径形如 `/images/<file>`（或 `images/<子目录>/<file>`），
+/// 实际文件在该账号库的 `images/` 下。文件名只放行保守字符，杜绝穿越。
+async fn serve_image(
+    State(state): State<Arc<SyncState>>,
+    Extension(sub): Extension<AuthSub>,
+    AxumPath(path): AxumPath<String>,
+) -> Response {
+    let Some(relative) = safe_image_path(&path) else {
+        return (StatusCode::BAD_REQUEST, "非法图片路径\n").into_response();
+    };
+    let full = state.store(&sub.0).root().join("images").join(&relative);
+    match tokio::fs::read(&full).await {
+        Ok(bytes) => {
+            let mime = mime_for(&relative);
+            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "图片不存在\n").into_response(),
+    }
+}
+
+/// 只放行 `[A-Za-z0-9._-]` 的路径段（不以 `.` 开头），拒绝 `..`、空段与
+/// 其他字符；图片名来自内容哈希，够用且不可能逃出 images 目录。
+fn safe_image_path(path: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for segment in path.split('/') {
+        // `..` 直接拒绝（400），空段与 `.` 跳过；其余以 `.` 开头的段（隐藏
+        // 文件）也不放行——图片名来自内容哈希，永远用不到。
+        if segment == ".." {
+            return None;
+        }
+        if segment.is_empty() || segment.starts_with('.') {
+            continue;
+        }
+        if !segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return None;
+        }
+        out.push(segment);
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn mime_for(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+// axum 里同时用 Query 与多提取器时保留导入；占位以避免未使用告警。
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Body;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ed25519_dalek::Signer as _;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
     type TestRequest = axum::http::Request<Body>;
+
+    fn test_signing() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[42u8; 32])
+    }
+
+    fn test_verifier() -> (Arc<TokenVerifier>, ed25519_dalek::SigningKey) {
+        let signing = test_signing();
+        let verifier = Arc::new(
+            TokenVerifier::from_base64(&URL_SAFE_NO_PAD.encode(signing.verifying_key().to_bytes()))
+                .expect("pubkey"),
+        );
+        (verifier, signing)
+    }
+
+    /// 与 Go `Issue` 相同的形状签测试令牌。
+    fn test_token(signing: &ed25519_dalek::SigningKey, sub: &str) -> String {
+        let payload = serde_json::json!({
+            "sub": sub,
+            "dk": "abcd1234abcd1234",
+            "plan": "pro",
+            "exp": now_secs() + 3600,
+            "iat": now_secs(),
+        });
+        let payload_bytes = serde_json::to_vec(&payload).expect("json");
+        let sig = signing.sign(&payload_bytes);
+        URL_SAFE_NO_PAD.encode(payload_bytes) + "." + &URL_SAFE_NO_PAD.encode(sig.to_bytes())
+    }
+
+    fn now_secs() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0)
+    }
 
     fn test_state() -> Arc<SyncState> {
         let root = tempfile::tempdir().expect("tempdir");
@@ -363,21 +533,24 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_requests_without_bearer_token() {
-        let app = build_router(test_state(), "secret", None);
+        let (verifier, _) = test_verifier();
+        let app = build_router(test_state(), verifier, None);
         let (status, _) = send(app, "GET", "/articles", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn healthz_is_open() {
-        let app = build_router(test_state(), "secret", None);
+        let (verifier, _) = test_verifier();
+        let app = build_router(test_state(), verifier, None);
         let (status, _) = send(app, "GET", "/healthz", None, None).await;
         assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
     async fn wrong_token_is_unauthorized() {
-        let app = build_router(test_state(), "secret", None);
+        let (verifier, _) = test_verifier();
+        let app = build_router(test_state(), verifier, None);
         let (status, _) = send(app, "GET", "/articles", Some("nope"), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
@@ -385,14 +558,16 @@ mod tests {
     #[tokio::test]
     async fn save_list_update_delete_flow() {
         let state = test_state();
-        let app = build_router(state.clone(), "secret", None);
+        let (verifier, signing) = test_verifier();
+        let app = build_router(state, verifier, None);
+        let token = test_token(&signing, "user-1");
 
         // Quick save with a note: stub created, no parsing, context saved.
         let (status, saved) = send(
             app.clone(),
             "POST",
             "/links",
-            Some("secret"),
+            Some(&token),
             Some(serde_json::json!({
                 "url": "https://example.com/article",
                 "context": { "personal_notes": "读一下第 3 节" }
@@ -402,7 +577,7 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "save failed: {saved}");
         let id = saved["id"].as_str().expect("id").to_string();
 
-        let (_, listed) = send(app.clone(), "GET", "/articles", Some("secret"), None).await;
+        let (_, listed) = send(app.clone(), "GET", "/articles", Some(&token), None).await;
         let articles = listed["articles"].as_array().expect("articles");
         assert_eq!(articles.len(), 1);
         assert_eq!(articles[0]["url"], "https://example.com/article");
@@ -412,7 +587,7 @@ mod tests {
             app.clone(),
             "POST",
             &format!("/articles/{id}/context"),
-            Some("secret"),
+            Some(&token),
             Some(serde_json::json!({ "personal_notes": "改备注" })),
         )
         .await;
@@ -423,23 +598,68 @@ mod tests {
         let request = axum::http::Request::builder()
             .method("DELETE")
             .uri(format!("/articles/{id}"))
-            .header(header::AUTHORIZATION, "Bearer secret")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
             .expect("request");
         let response = app.clone().oneshot(request).await.expect("response");
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        let (_, listed) = send(app, "GET", "/articles", Some("secret"), None).await;
+        let (_, listed) = send(app, "GET", "/articles", Some(&token), None).await;
         assert_eq!(listed["articles"].as_array().expect("articles").len(), 0);
     }
 
     #[tokio::test]
+    async fn accounts_are_isolated_by_sub() {
+        let state = test_state();
+        let (verifier, signing) = test_verifier();
+        let app = build_router(state, verifier, None);
+        let alice = test_token(&signing, "alice");
+        let bob = test_token(&signing, "bob");
+
+        // Alice 存一条；Bob 的库必须是空的，反之亦然。
+        let (status, _) = send(
+            app.clone(),
+            "POST",
+            "/links",
+            Some(&alice),
+            Some(serde_json::json!({ "url": "https://example.com/a" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (_, listed) = send(app.clone(), "GET", "/articles", Some(&alice), None).await;
+        assert_eq!(listed["articles"].as_array().expect("articles").len(), 1);
+        let (_, listed) = send(app.clone(), "GET", "/articles", Some(&bob), None).await;
+        assert_eq!(listed["articles"].as_array().expect("articles").len(), 0);
+
+        // Alice 的文章对 Bob 是 404：跨账号不可见。
+        let (status, _) = send(app, "GET", "/articles/nope", Some(&bob), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn sub_with_path_characters_never_escapes_the_library_root() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(SyncState::new(root.path()));
+        // 恶意 sub 不会变成路径段：base64url 编码里没有 `/` 与 `..`。
+        let store = state.store("../../etc");
+        let expected = root
+            .path()
+            .join("library")
+            .join(SyncState::sub_dir("../../etc"));
+        assert_eq!(store.root(), expected);
+        assert!(expected.starts_with(root.path()));
+        assert!(!SyncState::sub_dir("../../etc").contains('/'));
+    }
+
+    #[tokio::test]
     async fn save_rejects_non_http_urls() {
-        let app = build_router(test_state(), "secret", None);
+        let (verifier, signing) = test_verifier();
+        let app = build_router(test_state(), verifier, None);
         let (status, _) = send(
             app,
             "POST",
             "/links",
-            Some("secret"),
+            Some(&test_token(&signing, "user-1")),
             Some(serde_json::json!({ "url": "file:///etc/passwd" })),
         )
         .await;
@@ -448,8 +668,16 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_article_is_404() {
-        let app = build_router(test_state(), "secret", None);
-        let (status, _) = send(app, "GET", "/articles/nope", Some("secret"), None).await;
+        let (verifier, signing) = test_verifier();
+        let app = build_router(test_state(), verifier, None);
+        let (status, _) = send(
+            app,
+            "GET",
+            "/articles/nope",
+            Some(&test_token(&signing, "user-1")),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
@@ -457,12 +685,13 @@ mod tests {
     async fn mutations_notify_sse_subscribers() {
         let state = test_state();
         let mut receiver = state.events.subscribe();
-        let app = build_router(state, "secret", None);
+        let (verifier, signing) = test_verifier();
+        let app = build_router(state, verifier, None);
         let (_, _) = send(
             app,
             "POST",
             "/links",
-            Some("secret"),
+            Some(&test_token(&signing, "user-1")),
             Some(serde_json::json!({ "url": "https://example.com/b" })),
         )
         .await;
@@ -473,7 +702,8 @@ mod tests {
     async fn web_client_serves_without_token_and_api_stays_gated() {
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::write(root.path().join("index.html"), "<html>sync-web</html>").expect("write");
-        let app = build_router(test_state(), "secret", Some(root.path()));
+        let (verifier, _) = test_verifier();
+        let app = build_router(test_state(), verifier, Some(root.path()));
 
         // Static client loads without a token.
         let (status, page) = send(app.clone(), "GET", "/", None, None).await;
@@ -487,5 +717,53 @@ mod tests {
         // The API behind it stays token-gated.
         let (status, _) = send(app, "GET", "/articles", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn images_are_scoped_to_the_account_and_traversal_is_refused() {
+        let state = test_state();
+        let (verifier, signing) = test_verifier();
+        let app = build_router(state.clone(), verifier, None);
+        let alice = test_token(&signing, "alice");
+        let bob = test_token(&signing, "bob");
+
+        // 在 Alice 的库里放一张图。
+        let image = state
+            .store("alice")
+            .root()
+            .join("images")
+            .join("abc123.jpg");
+        std::fs::create_dir_all(image.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&image, b"jpeg-bytes").expect("write");
+
+        // 无 token → 401；Bob 读 Alice 的图 → 404；Alice → 200 + 正确类型。
+        let (status, _) = send(app.clone(), "GET", "/images/abc123.jpg", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, body) = send(app.clone(), "GET", "/images/abc123.jpg", Some(&bob), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, serde_json::Value::Null);
+        let request = axum::http::Request::builder()
+            .method("GET")
+            .uri("/images/abc123.jpg")
+            .header(header::AUTHORIZATION, format!("Bearer {alice}"))
+            .body(Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE),
+            Some(&header::HeaderValue::from_static("image/jpeg"))
+        );
+
+        // 穿越路径一律 400，不出 images 目录。
+        let (status, _) = send(
+            app,
+            "GET",
+            "/images/..%2F..%2Fsecret.txt",
+            Some(&alice),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }

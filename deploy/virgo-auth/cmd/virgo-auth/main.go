@@ -49,10 +49,6 @@ type config struct {
 	ProGroup     string // 例：lens/virgo-pro；命中其一即 Pro
 	TokenTTL     time.Duration
 	ClientScheme string // 回调后回跳客户端用的 scheme，如 virgo://
-	// 同步凭据：激活/刷新响应里随令牌下发，客户端登录后自动对账
-	// 阅读库（账号级同步）。SyncToken 为空则不下发（未部署同步时）。
-	SyncToken string
-	SyncBase  string
 }
 
 func loadConfig() config {
@@ -78,8 +74,6 @@ func loadConfig() config {
 		ProGroup:     get("PRO_GROUP", ""),
 		TokenTTL:     ttl,
 		ClientScheme: get("CLIENT_SCHEME", ""),
-		SyncToken:    os.Getenv("VIRGO_SYNC_TOKEN"),
-		SyncBase:     get("VIRGO_SYNC_BASE", "https://todo-sync.apikv.com"),
 	}
 }
 
@@ -548,16 +542,12 @@ func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.tokenResponse(raw, claims, nil))
 }
 
-// tokenResponse 组激活/刷新的响应：令牌字段之外，配置了同步时带上账号级
-// 同步凭据（阅读库自动对账用）。SyncToken 未配置时省略这两个字段。
+// tokenResponse 组激活/刷新的响应。同步凭据不再从这里下发（决策⑩）：
+// 客户端直接拿账号令牌当同步凭据，todo-sync 用同源公钥自行验签。
 func (s *server) tokenResponse(raw string, claims token.Claims, extra map[string]any) map[string]any {
 	payload := map[string]any{
 		"token":     raw,
 		"expiresAt": claims.ExpiresAt,
-	}
-	if s.cfg.SyncToken != "" {
-		payload["syncToken"] = s.cfg.SyncToken
-		payload["syncBase"] = s.cfg.SyncBase
 	}
 	for key, value := range extra {
 		payload[key] = value

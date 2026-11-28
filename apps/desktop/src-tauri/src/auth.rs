@@ -42,6 +42,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub const AUTH_BASE: &str = "https://virgo-auth.apikv.com";
 /// 图片代理地址前缀；令牌只会发给这个 host（Rust 侧按前缀过滤）。
 pub const IMG_PROXY_BASE: &str = "https://virgo-img.apikv.com/img?url=";
+/// 阅读库自动对账的 todo-sync 服务器（账号令牌即同步凭据，决策⑩）。
+pub const SYNC_BASE: &str = "https://todo-sync.apikv.com";
 
 /// 登录事件：登录态变化（成功、失败、解绑）后发给前端。
 pub const AUTH_EVENT: &str = "auth://changed";
@@ -353,12 +355,10 @@ pub struct Account {
 #[derive(Default)]
 struct Session {
     account: Option<Account>,
+    /// 账号令牌本身即同步凭据（决策⑩）：todo-sync 用同源公钥验签，
+    /// 不再有独立的共享同步 token。
     token: Option<String>,
     expires_at: i64,
-    /// 账号级同步凭据（激活/刷新响应随令牌下发，服务端未配置时为空）：
-    /// 阅读库 ↔ todo-sync 的自动对账不再要手工 token。
-    sync_token: Option<String>,
-    sync_base: Option<String>,
     error: Option<String>,
     pending: bool,
 }
@@ -503,22 +503,18 @@ impl AuthState {
             && (session.token.is_none() || session.expires_at <= now_secs() + TOKEN_MARGIN_SECS)
     }
 
-    /// 账号级同步凭据（阅读库 ↔ todo-sync 自动对账）。已登录 + 令牌新鲜 +
-    /// 服务端下发了同步凭据三者齐备才有；前端拿到后交给 sync_watch 常驻。
-    /// 令牌新鲜是前提（登录态有效才可信），但对账用的 token 是同步令牌本身。
+    /// 账号级同步凭据（阅读库 ↔ todo-sync 自动对账，决策⑩）：账号令牌本身
+    /// 就是同步凭据，todo-sync 用同源公钥验签取 sub。已登录 + 令牌新鲜才返回；
+    /// 前端拿到后交给 sync_watch 常驻，解绑/过期自然失效（刷新循环续期）。
     pub fn sync_credentials(&self) -> Option<SyncCredentials> {
         let session = self.session();
-        if session.token.is_none() || session.expires_at <= now_secs() + TOKEN_MARGIN_SECS {
+        let token = session.token.clone()?;
+        if session.expires_at <= now_secs() + TOKEN_MARGIN_SECS {
             return None;
         }
-        let sync_token = session.sync_token.clone()?;
-        let base = session
-            .sync_base
-            .clone()
-            .unwrap_or_else(|| "https://todo-sync.apikv.com".to_string());
         Some(SyncCredentials {
-            base,
-            token: sync_token,
+            base: SYNC_BASE.to_string(),
+            token,
         })
     }
 
@@ -597,8 +593,6 @@ impl AuthState {
         session.account = None;
         session.token = None;
         session.expires_at = 0;
-        session.sync_token = None;
-        session.sync_base = None;
         session.error = None;
         Ok(())
     }
@@ -967,10 +961,6 @@ struct ActivateResponse {
     expires_at: i64,
     #[serde(default)]
     device: Option<DeviceBody>,
-    #[serde(rename = "syncToken", default)]
-    sync_token: String,
-    #[serde(rename = "syncBase", default)]
-    sync_base: String,
 }
 
 fn activate(state: &AuthState, ticket: &str) -> Result<Account, String> {
@@ -1024,9 +1014,6 @@ fn activate(state: &AuthState, ticket: &str) -> Result<Account, String> {
         let mut session = state.session();
         session.token = Some(parsed.token);
         session.expires_at = parsed.expires_at;
-        // 同步凭据随令牌下发；服务端未配置时为空，客户端按「无凭据」处理。
-        session.sync_token = (!parsed.sync_token.is_empty()).then_some(parsed.sync_token);
-        session.sync_base = (!parsed.sync_base.is_empty()).then_some(parsed.sync_base);
         session.error = None;
     }
     // 账号信息落盘放在这里，激活与刷新就不会出现「有令牌但没有账号」的
@@ -1071,10 +1058,6 @@ fn refresh_session(state: &AuthState) -> Result<(), String> {
         token: String,
         #[serde(rename = "expiresAt", default)]
         expires_at: i64,
-        #[serde(rename = "syncToken", default)]
-        sync_token: String,
-        #[serde(rename = "syncBase", default)]
-        sync_base: String,
     }
     let parsed: RefreshResponse =
         serde_json::from_str(&body).map_err(|error| format!("刷新响应无法解析：{error}"))?;
@@ -1084,8 +1067,6 @@ fn refresh_session(state: &AuthState) -> Result<(), String> {
     let mut session = state.session();
     session.token = Some(parsed.token);
     session.expires_at = parsed.expires_at;
-    session.sync_token = (!parsed.sync_token.is_empty()).then_some(parsed.sync_token);
-    session.sync_base = (!parsed.sync_base.is_empty()).then_some(parsed.sync_base);
     session.error = None;
     Ok(())
 }
@@ -1447,7 +1428,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_credentials_need_login_fresh_token_and_server_issue() {
+    fn sync_credentials_use_account_token_when_fresh() {
         let dir = tempfile::tempdir().unwrap();
         let state = AuthState::new(dir.path());
         // 未登录：没有凭据。
@@ -1461,23 +1442,18 @@ mod tests {
                 pro: true,
             })
             .unwrap();
-        // 已登录但服务端没下发同步凭据（未部署同步）：None，而不是拿登录令牌去对账。
+        // 已登录但令牌缺失（重启后等刷新循环）：暂无凭据。
+        assert!(state.sync_credentials().is_none());
+        // 登录 + 新鲜令牌 → 账号令牌即同步凭据，base 固定为 todo-sync。
         {
             let mut session = state.session();
-            session.token = Some("t".into());
+            session.token = Some("acct-token".into());
             session.expires_at = now_secs() + 3600;
         }
-        assert!(state.sync_credentials().is_none());
-        // 服务端下发了同步凭据 → base 用下发值，token 用同步令牌。
-        {
-            let mut session = state.session();
-            session.sync_token = Some("st".into());
-            session.sync_base = Some("https://sync.example".into());
-        }
-        let creds = state.sync_credentials().expect("齐备后应有同步凭据");
-        assert_eq!(creds.base, "https://sync.example");
-        assert_eq!(creds.token, "st");
-        // 令牌将过期：凭据同样失效（刷新循环会很快补上）。
+        let creds = state.sync_credentials().expect("登录且有新鲜令牌应有凭据");
+        assert_eq!(creds.base, SYNC_BASE);
+        assert_eq!(creds.token, "acct-token");
+        // 令牌将过期：凭据失效（刷新循环会很快补上）。
         {
             let mut session = state.session();
             session.expires_at = now_secs() + 60;

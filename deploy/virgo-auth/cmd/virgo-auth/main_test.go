@@ -178,23 +178,20 @@ func TestIsProReadsGroupsAndRoles(t *testing.T) {
 	}
 }
 
-func TestTokenResponseIncludesSyncCredentials(t *testing.T) {
+func TestTokenResponseKeepsTokenFieldsOnly(t *testing.T) {
+	// 决策⑩：同步凭据不再随响应下发，客户端拿账号令牌直接对账 todo-sync。
 	claims := token.Claims{Sub: "u1", ExpiresAt: 123}
-	withSync := &server{cfg: config{SyncToken: "st-1", SyncBase: "https://sync.example"}}
-	payload := withSync.tokenResponse("tok", claims, map[string]any{"device": "d"})
-	if payload["syncToken"] != "st-1" || payload["syncBase"] != "https://sync.example" {
-		t.Fatalf("sync credentials missing: %v", payload)
+	srv := &server{}
+	payload := srv.tokenResponse("tok", claims, map[string]any{"device": "d"})
+	if payload["token"] != "tok" || payload["expiresAt"] != claims.ExpiresAt {
+		t.Fatalf("token fields must stay: %v", payload)
 	}
 	if payload["device"] != "d" {
 		t.Fatalf("extra fields must survive: %v", payload)
 	}
-	// 未配置同步时省略字段，客户端按「无凭据」处理。
-	withoutSync := &server{}
-	payload = withoutSync.tokenResponse("tok", claims, nil)
-	if _, ok := payload["syncToken"]; ok {
-		t.Fatalf("syncToken must be omitted when unset: %v", payload)
-	}
-	if payload["token"] != "tok" || payload["expiresAt"] != claims.ExpiresAt {
-		t.Fatalf("token fields must stay: %v", payload)
+	for _, gone := range []string{"syncToken", "syncBase"} {
+		if _, ok := payload[gone]; ok {
+			t.Fatalf("%s must be retired: %v", gone, payload)
+		}
 	}
 }

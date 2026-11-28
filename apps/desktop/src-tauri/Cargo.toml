@@ -36,4 +36,5 @@ getrandom.workspace = true
 keyring = { version = "3", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
+ed25519-dalek = "2"
 tempfile.workspace = true
