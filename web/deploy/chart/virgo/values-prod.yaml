@@ -6,7 +6,7 @@
 
 web:
   image:
-    tag: "49bc2addcf527658c087347c8fd896ac15c7de64@sha256:4c58edfe923dff7f693a87c970085a911707aaa45bdad734528be149bf351b2b"
+    tag: "994d7eec462428d84592899630f752a600507e5b@sha256:69c44afd3c5d1ce4ee8b611e7652a24a19233f56cc3f6f5ad82b6a27575e82e3"
   # TCR 拉取凭据由 OpenBao 的 k8s/hosting/virgo 经 ESO 生成，不再手工维护 Secret。
   imagePullSecret: virgo-tcr
   externalSecret:
