@@ -935,6 +935,15 @@ impl ReadingStore {
         if let Some(existing_id) = self.find_by_url(&url)? {
             let existing = self.get(&existing_id)?;
             if existing.article.word_count > 0 || detail.article.word_count == 0 {
+                // The body is not being replaced, but the save time still has to
+                // converge. Both sync filters compare `added_at` for equality, so
+                // leaving the two sides different makes every round re-pull this
+                // article forever. Only the "local stub, remote body" branch used to
+                // reach the `min` below; the other three stalled here.
+                if detail.article.added_at < existing.article.added_at {
+                    self.heal_added_at(&existing_id, detail.article.added_at)?;
+                    return self.get(&existing_id);
+                }
                 return Ok(existing);
             }
             let image_dir = self.image_dir(&existing_id);
@@ -3004,7 +3013,7 @@ fn wechat_js_blob_fallback(html: &str) -> Option<String> {
     };
     let captures = pattern.captures(html)?;
     let literal = captures.get(1)?.as_str();
-    let decoded = js_unescape(literal);
+    let decoded = js_unescape_inner(literal);
     // 字面量里的换行是作者的段落分隔，HTML 里会塌成空格，转 <br> 保住结构。
     let with_breaks = decoded.replace('\n', "<br>");
     let prepared = prepare_html(&with_breaks);
@@ -3012,7 +3021,14 @@ fn wechat_js_blob_fallback(html: &str) -> Option<String> {
 }
 
 /// 反转义微信 JS 字符串字面量里的转义（`\x3c` / `\n` / `\\` / `\'` 等）。
-fn js_unescape(input: &str) -> String {
+///
+/// 公开给属性测试用：这条函数的契约是「永不丢字符」——非法或不完整的转义
+/// 必须原样回写。它是微信新版正文解析的唯一字符级转换点，回归会静默吞掉正文。
+pub fn js_unescape(input: &str) -> String {
+    js_unescape_inner(input)
+}
+
+fn js_unescape_inner(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -3023,7 +3039,14 @@ fn js_unescape(input: &str) -> String {
         match chars.next() {
             Some(marker @ ('x' | 'X')) => {
                 let hex: String = chars.by_ref().take(2).collect();
-                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                // `take` yields a short string at end of input, and a 1-digit escape
+                // like `\x0` parses as a *valid* number, so it would decode to NUL and
+                // silently eat the rest of the article. An incomplete escape must be
+                // reproduced verbatim instead.
+                match (hex.chars().count() == 2)
+                    .then(|| u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32))
+                    .flatten()
+                {
                     Some(decoded) => out.push(decoded),
                     // 非法/不完整转义原样回写，不丢字符。
                     None => {
@@ -3035,7 +3058,10 @@ fn js_unescape(input: &str) -> String {
             }
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
-                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                match (hex.chars().count() == 4)
+                    .then(|| u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32))
+                    .flatten()
+                {
                     Some(decoded) => out.push(decoded),
                     None => {
                         out.push('\\');
