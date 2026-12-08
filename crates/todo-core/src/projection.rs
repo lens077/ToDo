@@ -105,9 +105,13 @@ impl Projection {
             .collect::<std::result::Result<_, _>>()?;
         drop(statement);
         let new = task_rows(document, path);
+        // Build the new-id set once: the delete pass used to rescan every new row per
+        // old id, which is O(old × new) on a file whose tasks all changed.
+        let new_ids: std::collections::HashSet<&str> =
+            new.iter().map(|row| row.id.as_str()).collect();
         let mut stats = UpdateStats::default();
         for id in old.keys() {
-            if !new.iter().any(|row| &row.id == id) {
+            if !new_ids.contains(id.as_str()) {
                 transaction.execute("DELETE FROM tasks WHERE id=?1", [id])?;
                 stats.deleted += 1;
             }

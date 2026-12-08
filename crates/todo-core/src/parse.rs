@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, ops::Range, path::Path};
+use std::{fs, ops::Range, path::Path};
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::Deserialize;
@@ -103,8 +103,21 @@ fn parse_inner(source: String, snapshot: Option<FileSnapshot>) -> Result<Documen
             .map_or(source.len(), |column| column.heading_range.start);
     }
 
-    let mut tasks = Vec::new();
-    let mut ids = HashMap::new();
+    let mut tasks: Vec<Task> = Vec::new();
+    // Incremental state that replaces the per-task rescan of `tasks`.
+    //
+    // `indent_level` used to look at every earlier task twice: once to find the
+    // first non-empty indent (the indent unit) and, on the non-multiple path, once
+    // to find the nearest shallower line. Parent lookup then scanned every earlier
+    // task again. All three are "nearest preceding with a smaller value" queries,
+    // so a monotonic stack answers each in amortised O(1) and parsing stays linear.
+    //
+    // Semantics are unchanged: `indent_unit` is fixed by the first task that has a
+    // non-empty indent, exactly like the original `find`, and `parent_stack` mirrors
+    // `(0..index).rev().find(|i| level[i] < level)`.
+    let mut indent_unit: Option<String> = None;
+    let mut shallower: Vec<(usize, usize)> = Vec::new();
+    let mut parent_stack: Vec<(usize, usize)> = Vec::new();
     for marker in markers {
         let line_index = line_index_containing(&lines, marker.range.start)
             .ok_or_else(|| Error::InvalidTaskLine("marker outside a source line".into()))?;
@@ -122,16 +135,12 @@ fn parse_inner(source: String, snapshot: Option<FileSnapshot>) -> Result<Documen
             &h2_boundaries,
             &frontmatter.columns,
         )?;
-        task.indent_level = indent_level(&task.indent, &tasks);
+        task.indent_level = indent_level(&task.indent, &mut indent_unit, &mut shallower);
         let task_index = tasks.len();
-        task.parent = (0..task_index)
-            .rev()
-            .find(|&index| tasks[index].indent_level < task.indent_level);
+        task.parent = parent_of(&mut parent_stack, task.indent_level);
+        parent_stack.push((task.indent_level, task_index));
         if let Some(parent) = task.parent {
             tasks[parent].children.push(task_index);
-        }
-        if let Some(id) = &task.id {
-            ids.entry(id.clone()).or_insert(task_index);
         }
         task.note = parse_note_line(&source, &lines, line_index, task.id.as_deref());
         tasks.push(task);
@@ -627,24 +636,66 @@ fn valid_date(value: &str) -> bool {
             .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
 }
 
-fn indent_level(indent: &str, existing: &[Task]) -> usize {
-    if indent.is_empty() {
-        return 0;
-    }
-    let unit = existing
-        .iter()
-        .find(|task| !task.indent.is_empty())
-        .map(|task| task.indent.as_str())
-        .unwrap_or(indent);
-    if !unit.is_empty() && indent.len().is_multiple_of(unit.len()) {
-        indent.len() / unit.len()
+/// Incremental replacement for the old `indent_level(indent, existing: &[Task])`.
+///
+/// `indent_unit` is fixed by the first task with a non-empty indent, exactly like the
+/// original `existing.iter().find(...)`.
+///
+/// `shallower` is a monotonic stack of `(indent_byte_len, indent_level)` kept strictly
+/// increasing in byte length. Popping everything `>= indent.len()` before reading the
+/// top is the classic "nearest previous element with a smaller key" algorithm, so the
+/// non-multiple branch gets the same answer the old reverse scan produced.
+fn indent_level(
+    indent: &str,
+    indent_unit: &mut Option<String>,
+    shallower: &mut Vec<(usize, usize)>,
+) -> usize {
+    let level = if indent.is_empty() {
+        0
     } else {
-        existing
-            .iter()
-            .rev()
-            .find(|task| task.indent.len() < indent.len())
-            .map_or(1, |task| task.indent_level + 1)
+        let unit = match indent_unit {
+            Some(unit) => unit.as_str(),
+            None => {
+                *indent_unit = Some(indent.to_string());
+                indent
+            }
+        };
+        if !unit.is_empty() && indent.len().is_multiple_of(unit.len()) {
+            indent.len() / unit.len()
+        } else {
+            while shallower
+                .last()
+                .is_some_and(|(length, _)| *length >= indent.len())
+            {
+                shallower.pop();
+            }
+            shallower.last().map_or(1, |(_, level)| level + 1)
+        }
+    };
+    while shallower
+        .last()
+        .is_some_and(|(length, _)| *length >= indent.len())
+    {
+        shallower.pop();
     }
+    shallower.push((indent.len(), level));
+    level
+}
+
+/// Nearest earlier task whose indent level is strictly smaller.
+///
+/// `parent_stack` holds `(indent_level, task_index)` in creation order. Popping the
+/// non-smaller suffix leaves exactly the answer the old
+/// `(0..index).rev().find(|i| tasks[i].indent_level < level)` produced, in amortised
+/// O(1) instead of O(index).
+fn parent_of(parent_stack: &mut Vec<(usize, usize)>, level: usize) -> Option<usize> {
+    while parent_stack
+        .last()
+        .is_some_and(|(value, _)| *value >= level)
+    {
+        parent_stack.pop();
+    }
+    parent_stack.last().map(|(_, task_index)| *task_index)
 }
 
 fn lines(source: &str) -> Vec<Line> {

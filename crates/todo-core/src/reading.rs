@@ -2026,6 +2026,15 @@ fn derive_note_title(markdown: &str, plain: &str) -> String {
     plain.chars().take(40).collect()
 }
 
+/// Validate and canonicalise a link before it is stored or fetched.
+///
+/// This is the SSRF boundary, so it is public: it is the one place that decides a
+/// URL is safe to request, and the property tests in `tests/bug_invariants.rs`
+/// quantify over it directly instead of going through a network-touching `add`.
+pub fn normalize_reading_url(url: &str) -> Result<String> {
+    normalize_url(url)
+}
+
 fn normalize_url(url: &str) -> Result<String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {

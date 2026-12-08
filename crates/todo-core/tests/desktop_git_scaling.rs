@@ -242,12 +242,14 @@ fn snapshot_git_cost_is_constant_in_the_number_of_tasks() {
          3 tasks ran {small_calls:?} and 24 tasks ran {large_calls:?}"
     );
 
-    // Pin the absolute shape too: one HEAD lookup plus one history read. This
-    // catches a regression that scans history twice even when both sizes agree.
+    // Pin the absolute shape too: exactly one history read. HEAD is resolved by
+    // reading `.git` directly (see `head_commit`), so resolving it must not spawn a
+    // subprocess. This catches a regression that scans history twice even when both
+    // sizes agree.
     assert_eq!(
         large_calls.len(),
-        2,
-        "expected exactly one HEAD resolve and one history read, got {large_calls:?}"
+        1,
+        "expected exactly one history read and no HEAD subprocess, got {large_calls:?}"
     );
     assert_eq!(
         large_calls
@@ -343,10 +345,9 @@ fn snapshot_reuses_cached_introductions_while_head_is_unchanged() {
         !calls.iter().any(|call| call.contains("log")),
         "HEAD did not move, so history must come from the cache: {calls:?}"
     );
-    assert_eq!(
-        calls.len(),
-        1,
-        "only the HEAD lookup may run on a repeat snapshot: {calls:?}"
+    assert!(
+        calls.is_empty(),
+        "a repeat snapshot must spawn no git subprocess at all: {calls:?}"
     );
     for (before, after) in first.tasks.iter().zip(&second.tasks) {
         assert_eq!(from_of(before), from_of(after), "{:?}", before.id);
@@ -452,8 +453,8 @@ fn existing_evidence_starts_are_verified_in_one_batch_and_cached() {
     assert!(!calls.iter().any(|call| call.contains("log")), "{calls:?}");
     assert_eq!(
         calls.len(),
-        2,
-        "one HEAD lookup plus one batched commit check, got {calls:?}"
+        1,
+        "one batched commit check and no HEAD subprocess, got {calls:?}"
     );
     // The abbreviated start is offered in its full form so the write validates.
     assert_eq!(from_of(&snapshot.tasks[0]), Some(commits[0].as_str()));
@@ -466,7 +467,10 @@ fn existing_evidence_starts_are_verified_in_one_batch_and_cached() {
     }
 
     let (_, again) = spy.record(|| backend.snapshot().unwrap());
-    assert_eq!(again.len(), 1, "resolutions are cached: {again:?}");
+    assert!(
+        again.is_empty(),
+        "resolutions are cached and HEAD needs no subprocess: {again:?}"
+    );
 }
 
 /// A board whose tasks all carry explicit evidence needs no history read at all.

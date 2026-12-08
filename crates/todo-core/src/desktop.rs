@@ -268,10 +268,7 @@ impl DesktopBackend {
 
     fn derive(&self, document: &Document) -> Result<DesktopSnapshot> {
         let path = self.project.as_ref().ok_or(Error::NoProject)?;
-        let head = git_output(
-            repository_of(path),
-            &["rev-parse", "--verify", "HEAD^{commit}"],
-        );
+        let head = head_commit(repository_of(path));
         let lookup = {
             let mut cache = self
                 .evidence
@@ -1027,6 +1024,46 @@ fn validate_evidence(path: &Path, evidence: &EvidenceRange) -> Result<()> {
     Ok(())
 }
 
+/// Resolve `HEAD^{commit}` for `repository`.
+///
+/// `git rev-parse` costs ~18 ms because it spawns a process, and every snapshot
+/// derives the evidence availability from HEAD, so a watching app paid that on each
+/// reload. The common layout — a normal checkout with a loose ref — is readable
+/// directly from `.git`, which is a couple of file reads. Anything unusual (linked
+/// worktree, packed ref, detached HEAD naming a tag, no `.git`) falls back to the
+/// subprocess, so the answer is always the same as `git rev-parse --verify`.
+fn head_commit(repository: &Path) -> std::result::Result<String, String> {
+    if let Some(commit) = loose_head_commit(repository) {
+        return Ok(commit);
+    }
+    git_output(repository, &["rev-parse", "--verify", "HEAD^{commit}"])
+}
+
+/// Fast path for [`head_commit`]; `None` means "ask git instead".
+fn loose_head_commit(repository: &Path) -> Option<String> {
+    let git_dir = repository.join(".git");
+    // A file here means a linked worktree (`gitdir: …`) or a submodule, whose ref
+    // storage lives elsewhere; do not guess.
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let reference = head.strip_prefix("ref:")?.trim();
+    // A detached HEAD stores the commit id inline, which still needs `^{commit}`
+    // peeling to be comparable, so leave that case to git.
+    if !reference.starts_with("refs/") {
+        return None;
+    }
+    let commit = std::fs::read_to_string(git_dir.join(reference)).ok()?;
+    let commit = commit.trim();
+    is_full_object_id(commit).then(|| commit.to_string())
+}
+
+fn is_full_object_id(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn git_output(repository: &Path, args: &[&str]) -> std::result::Result<String, String> {
     let output = std::process::Command::new("git")
         .args(args)
@@ -1434,5 +1471,98 @@ fn capture_error(path: &Path, message: impl Into<String>) -> Error {
     Error::InvalidCaptureFile {
         path: path.to_path_buf(),
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod head_commit_tests {
+    use super::*;
+
+    fn init_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "one"]);
+        dir
+    }
+
+    /// The fast path must return exactly what `git rev-parse` returns, or the
+    /// snapshot would attribute evidence to the wrong commit.
+    #[test]
+    fn loose_ref_fast_path_matches_git_rev_parse() {
+        let dir = init_repo();
+        let expected = git_output(dir.path(), &["rev-parse", "--verify", "HEAD^{commit}"])
+            .expect("git rev-parse");
+        let actual = head_commit(dir.path()).expect("head_commit");
+        assert_eq!(actual, expected);
+        assert_eq!(actual, loose_head_commit(dir.path()).unwrap());
+    }
+
+    /// A packed ref hides the loose file; `loose_head_commit` must decline so that
+    /// `head_commit` falls back to git instead of returning a stale value.
+    #[test]
+    fn packed_ref_falls_back_to_git() {
+        let dir = init_repo();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        };
+        run(&["pack-refs", "--all"]);
+        assert!(
+            loose_head_commit(dir.path()).is_none(),
+            "packed refs have no loose file, so the fast path must decline"
+        );
+        let expected = git_output(dir.path(), &["rev-parse", "--verify", "HEAD^{commit}"]).unwrap();
+        assert_eq!(head_commit(dir.path()).unwrap(), expected);
+    }
+
+    /// A detached HEAD stores the object id inline, which needs `^{commit}` peeling,
+    /// so the fast path must decline and git must answer.
+    #[test]
+    fn detached_head_falls_back_to_git() {
+        let dir = init_repo();
+        let head = git_output(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        let output = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["checkout", "-q", "--detach", &head])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(loose_head_commit(dir.path()).is_none());
+        assert_eq!(head_commit(dir.path()).unwrap(), head);
+    }
+
+    /// Outside a repository the fast path declines and git reports the failure.
+    #[test]
+    fn non_repository_declines_fast_path() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(loose_head_commit(dir.path()).is_none());
+        assert!(head_commit(dir.path()).is_err());
+    }
+
+    /// An abbreviated or corrupt loose ref must not be accepted.
+    #[test]
+    fn malformed_loose_ref_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_dir = dir.path().join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(git_dir.join("refs/heads/main"), "abc123\n").unwrap();
+        assert!(loose_head_commit(dir.path()).is_none());
     }
 }

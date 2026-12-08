@@ -96,10 +96,11 @@ pub use prompt::{
     RejectedVerdict, Verdict, ALIGNMENT_PROMPT,
 };
 pub use reading::{
-    is_wechat_content_link, normalize_wechat_link, reading_stats, resolve_wechat_link,
-    ImageProxyConfig, ProofSigner, ProxyProof, ReadingAnnotation, ReadingAnnotationInput,
-    ReadingArticle, ReadingArticleDetail, ReadingContext, ReadingContextInput, ReadingExportFormat,
-    ReadingExportNaming, ReadingExportResult, ReadingLink, ReadingStore, WechatLinkMeta,
+    is_wechat_content_link, normalize_reading_url, normalize_wechat_link, reading_stats,
+    resolve_wechat_link, ImageProxyConfig, ProofSigner, ProxyProof, ReadingAnnotation,
+    ReadingAnnotationInput, ReadingArticle, ReadingArticleDetail, ReadingContext,
+    ReadingContextInput, ReadingExportFormat, ReadingExportNaming, ReadingExportResult,
+    ReadingLink, ReadingStore, WechatLinkMeta,
 };
 pub use reconcile::*;
 pub use scan::{import_text, scan, CodeComment, LooseCheckbox, ScanOptions, ScanReport, ScanStats};
