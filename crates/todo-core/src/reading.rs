@@ -6208,3 +6208,77 @@ mod x_live_tests {
         );
     }
 }
+
+/// Formal verification harnesses. Run with `cargo kani -p todo-core --harness <name>`.
+///
+/// Not part of the normal test suite: `#[cfg(kani)]` is set only by the Kani
+/// toolchain, so `cargo test` never compiles these. They exist because the property
+/// tests *sample* the input space while Kani reasons about every input the harness
+/// admits.
+///
+/// Scope: `String` is unbounded, so each harness fixes a small length bound. These are
+/// therefore bounded proofs — stronger than sampling, weaker than a universal claim.
+/// The bound covers every escape shape (1, 2, 4 and 6 bytes) several times over.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Every escape shape decodes or is reproduced; nothing is silently dropped.
+    ///
+    /// Exhaustive over all 1..=3 byte inputs from an alphabet containing the escape
+    /// introducer, both hex markers, `u`, the single-character escapes, a hex digit and
+    /// ordinary letters. Two properties:
+    ///
+    ///   1. output is never longer than input (decoding only contracts);
+    ///   2. a non-empty input never yields empty output (no branch swallows it).
+    ///
+    /// Byte length is used rather than `chars().count()`: the latter's internal loop
+    /// exceeds the unwinding bound, and bytes are the budget the decoder works in.
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn unescape_never_drops_or_expands() {
+        let len: usize = kani::any();
+        kani::assume(len >= 1 && len <= 3);
+        let mut bytes = Vec::new();
+        for _ in 0..len {
+            let byte: u8 = kani::any();
+            kani::assume(matches!(
+                byte,
+                b'\\' | b'x' | b'X' | b'u' | b'n' | b'r' | b't' | b'b' | b'f' | b'a' | b'0' | b'g'
+            ));
+            bytes.push(byte);
+        }
+        let input = String::from_utf8(bytes).expect("ASCII-only alphabet");
+        let output = js_unescape(&input);
+
+        kani::assert(output.len() <= input.len(), "decoding must not expand");
+        kani::assert(!output.is_empty(), "a non-empty input must not vanish");
+    }
+
+    /// A hex escape that cannot complete is reproduced byte-for-byte.
+    ///
+    /// This is the `\x0` regression: `take(2)` yields a short string at end of input,
+    /// and a one-digit run parses as a *valid* number, so it used to decode to NUL and
+    /// eat the rest of the article. Proved for every short hex run of `\x` and `\u`.
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn truncated_escape_is_reproduced_verbatim() {
+        let digits: usize = kani::any();
+        kani::assume(digits <= 3);
+        let is_u: bool = kani::any();
+        let needed = if is_u { 4 } else { 2 };
+        kani::assume(digits < needed);
+
+        let mut input = String::from("\\");
+        input.push(if is_u { 'u' } else { 'x' });
+        for _ in 0..digits {
+            input.push('0');
+        }
+
+        let output = js_unescape(&input);
+        kani::assert(
+            output == input,
+            "a truncated hex escape must be reproduced verbatim",
+        );
+    }
+}

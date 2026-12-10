@@ -819,18 +819,40 @@ impl EvidenceCache {
             .and_then(|name| name.to_str())
             .unwrap_or("TODO.md");
 
-        let needs_scan = self.scanned_head.as_deref() != Some(head)
-            && document
-                .tasks
-                .iter()
-                .filter(|task| task.evidence().is_none())
-                .filter_map(|task| task.id.as_deref())
-                .any(|id| !self.introductions.contains_key(id));
+        // Rescan when a wanted id is unknown, *or* when HEAD moved and the commits we
+        // remember are no longer reachable from it. The second half matters after a
+        // history rewrite: every id is already known, so an "unknown id" test alone
+        // leaves the stale map in place and the board attributes tasks to commits that
+        // no longer exist. `is_ancestor` is one cheap `git merge-base` call, and only
+        // when HEAD actually moved.
+        let moved = self.scanned_head.as_deref() != Some(head);
+        let unknown_id = document
+            .tasks
+            .iter()
+            .filter(|task| task.evidence().is_none())
+            .filter_map(|task| task.id.as_deref())
+            .any(|id| !self.introductions.contains_key(id));
+        let stale = moved
+            && self.scanned_head.is_some()
+            && !is_ancestor(
+                repository,
+                self.scanned_head.as_deref().unwrap_or_default(),
+                head,
+            );
+        let needs_scan = moved && (unknown_id || stale);
         if needs_scan {
-            let range = self
-                .scanned_head
-                .as_ref()
-                .map(|old| format!("{old}..{head}"));
+            // After a rewrite the remembered map is useless, so drop it and scan from
+            // the root; otherwise only the new commits need reading.
+            if stale {
+                self.introductions.clear();
+            }
+            let range = if stale {
+                None
+            } else {
+                self.scanned_head
+                    .as_ref()
+                    .map(|old| format!("{old}..{head}"))
+            };
             let history = match scan_history(repository, file_name, range.as_deref()) {
                 Ok(history) => Some(history),
                 // The previous HEAD may have been rewritten away; the history
@@ -1022,6 +1044,19 @@ fn validate_evidence(path: &Path, evidence: &EvidenceRange) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// True when `ancestor` is reachable from `descendant`.
+///
+/// `git merge-base --is-ancestor` exits 0 (yes), 1 (no) or >1 (error). Only exit 0
+/// counts as "yes": an error must not be mistaken for a valid incremental range.
+fn is_ancestor(repository: &Path, ancestor: &str, descendant: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .current_dir(repository)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 /// Resolve `HEAD^{commit}` for `repository`.

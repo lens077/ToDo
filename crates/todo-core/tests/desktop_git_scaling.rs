@@ -520,3 +520,176 @@ fn snapshot_skips_the_history_read_when_no_task_needs_an_introduction() {
         "no task needs an introduction, so history must not be read: {calls:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The cache must be invisible (commit 48a78bd).
+//
+// Bug: every snapshot re-read the task file's full git history, so a board over a
+// long history took seconds to open. The fix keeps a per-HEAD cache. The risk it
+// introduces is *stale or missing* attribution, which no invocation-count test can
+// catch — those only prove git is called fewer times, not that the answer is right.
+//
+// Oracle property: whatever sequence of HEAD moves and file edits the cache sees,
+// the resulting snapshot must be byte-identical to a cold backend that has never
+// seen the repository. Cold is obviously correct (it always scans from the root),
+// so equality transfers that correctness to the cached path.
+// ---------------------------------------------------------------------------
+
+/// Snapshot one repository with a backend that has no prior state.
+fn cold_snapshot(root: &Path) -> todo_core::DesktopSnapshot {
+    let mut backend = todo_core::DesktopBackend::new(std::time::Duration::from_secs(2));
+    backend.open_project(root.to_str().unwrap()).unwrap()
+}
+
+/// Compare the fields a stale cache could corrupt.
+fn assert_same_attribution(
+    context: &str,
+    cached: &todo_core::DesktopSnapshot,
+    cold: &todo_core::DesktopSnapshot,
+) {
+    assert_eq!(
+        cached.tasks.len(),
+        cold.tasks.len(),
+        "{context}: task count differs"
+    );
+    for (cached_task, cold_task) in cached.tasks.iter().zip(&cold.tasks) {
+        assert_eq!(
+            cached_task.id, cold_task.id,
+            "{context}: task identity/order differs"
+        );
+        assert_eq!(
+            from_of(cached_task),
+            from_of(cold_task),
+            "{context}: evidence attribution differs for {:?}",
+            cached_task.id
+        );
+        assert_eq!(
+            cached_task.evidence_availability, cold_task.evidence_availability,
+            "{context}: availability differs for {:?}",
+            cached_task.id
+        );
+    }
+}
+
+/// A warm backend must agree with a cold one after each new commit lands.
+///
+/// This is the incremental path: `scanned_head..HEAD` only. If the range scan ever
+/// misses a commit, or the remembered map is not carried forward, the warm result
+/// diverges from cold here.
+#[test]
+fn warm_snapshot_matches_cold_after_every_new_commit() {
+    let _serial = path_lock();
+    let repository = repository_with_history(1);
+    let root = repository.path();
+    let mut warm = todo_core::DesktopBackend::new(std::time::Duration::from_secs(2));
+    warm.open_project(root.to_str().unwrap()).unwrap();
+
+    for count in 2..=6 {
+        fs::write(root.join("TODO.md"), todo_document(count)).unwrap();
+        git(root, &["add", "TODO.md"]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "--date=2026-01-01T00:00:00Z",
+                "-m",
+                &format!("add task {count}"),
+            ],
+        );
+
+        let cached = warm.snapshot().unwrap();
+        let cold = cold_snapshot(root);
+        assert_same_attribution(&format!("after commit adding task {count}"), &cached, &cold);
+    }
+}
+
+/// A rewritten HEAD must invalidate the cache, not silently reuse it.
+///
+/// The fix's own comment notes the previous HEAD may be rewritten away; the range
+/// scan then fails and the cache must rescan from the root. Reusing the stale map
+/// here would attribute tasks to commits that are no longer reachable.
+#[test]
+fn rewritten_history_falls_back_to_a_full_rescan() {
+    let _serial = path_lock();
+    let repository = repository_with_history(4);
+    let root = repository.path();
+    let mut warm = todo_core::DesktopBackend::new(std::time::Duration::from_secs(2));
+    warm.open_project(root.to_str().unwrap()).unwrap();
+
+    // Rebuild the branch from scratch: new commits, same file content. Every
+    // previously cached commit id is now unreachable.
+    let head_before = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "--orphan", "rewritten"]);
+    git(root, &["add", "TODO.md"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--date=2026-01-01T00:00:00Z",
+            "-m",
+            "rewritten root",
+        ],
+    );
+    let head_after = git(root, &["rev-parse", "HEAD"]);
+    assert_ne!(
+        head_before, head_after,
+        "fixture must actually rewrite HEAD"
+    );
+
+    let cached = warm.snapshot().unwrap();
+    let cold = cold_snapshot(root);
+    assert_same_attribution("after HEAD rewrite", &cached, &cold);
+}
+
+/// Switching the open task file must not carry attribution across files.
+///
+/// `refresh` resets the cache when the path changes; if it did not, ids that collide
+/// across two task files would inherit each other's introducing commit.
+#[test]
+fn switching_the_task_file_resets_the_cache() {
+    let _serial = path_lock();
+    let repository = repository_with_history(3);
+    let root = repository.path();
+
+    // A second task file with deliberately colliding ids.
+    fs::write(root.join("OTHER.md"), todo_document(3)).unwrap();
+    git(root, &["add", "OTHER.md"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--date=2026-01-01T00:00:00Z",
+            "-m",
+            "add other list",
+        ],
+    );
+
+    // Warm the cache against TODO.md, then point a fresh backend straight at
+    // OTHER.md. If the cache leaked across paths the second run would reuse
+    // TODO.md's introductions; a cold backend is the reference.
+    let mut warm = todo_core::DesktopBackend::new(std::time::Duration::from_secs(2));
+    warm.open_project(root.to_str().unwrap()).unwrap();
+
+    let mut cold = todo_core::DesktopBackend::new(std::time::Duration::from_secs(2));
+    let cold_other = cold.open_project(root.join("OTHER.md")).unwrap();
+    let warm_other = {
+        let mut backend = todo_core::DesktopBackend::new(std::time::Duration::from_secs(2));
+        backend.open_project(root.join("OTHER.md")).unwrap()
+    };
+    assert_same_attribution("after switching task file", &warm_other, &cold_other);
+}

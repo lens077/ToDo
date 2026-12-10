@@ -36,3 +36,8 @@ rusqlite.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 rustls.workspace = true
 webpki-roots.workspace = true
+
+# `#[cfg(kani)]` gates the formal-verification harnesses in `reading.rs`; without
+# this the compiler warns about an unexpected cfg on every normal build.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

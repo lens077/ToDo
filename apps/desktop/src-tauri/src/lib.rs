@@ -935,12 +935,22 @@ fn status_after_setup(elapsed: Duration, shortcut_result: Result<(), String>) ->
 /// desktop error path.
 #[cfg(mobile)]
 fn mobile_writable_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        if home.is_dir() {
-            return Some(home);
-        }
+    resolve_mobile_writable_dir(
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os("TMPDIR").map(PathBuf::from),
+    )
+}
+
+/// Pure core of [`mobile_writable_dir`], so the precedence rules are testable on
+/// any host. Only the mobile build calls it outside tests.
+/// `$HOME` wins when it resolves to a directory; otherwise `$TMPDIR` is
+/// used as-is (it need not exist — it is the app cache dir the runtime set).
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn resolve_mobile_writable_dir(home: Option<PathBuf>, tmpdir: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(home) = home.filter(|path| path.is_dir()) {
+        return Some(home);
     }
-    std::env::var_os("TMPDIR").map(PathBuf::from)
+    tmpdir
 }
 
 /// Directory that should hold long-lived app data on mobile. `TMPDIR` points
@@ -948,14 +958,29 @@ fn mobile_writable_dir() -> Option<PathBuf> {
 /// prefer `files` and only fall back to the cache when it is missing.
 #[cfg(mobile)]
 pub(crate) fn mobile_data_dir() -> Option<PathBuf> {
-    if let Some(cache) = std::env::var_os("TMPDIR").map(PathBuf::from) {
-        if let Some(files) = cache.parent().map(|parent| parent.join("files")) {
-            if files.is_dir() {
-                return Some(files);
-            }
-        }
+    resolve_mobile_data_dir(
+        std::env::var_os("TMPDIR").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// Pure core of [`mobile_data_dir`].
+///
+/// `files` is preferred over the cache because the system may clear the cache
+/// between launches; `$HOME` is the last resort. This ordering is the whole point of
+/// the fix (09809ff): picking the cache would lose the user's library on restart.
+/// Only the mobile build calls it outside tests.
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn resolve_mobile_data_dir(tmpdir: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(files) = tmpdir
+        .as_ref()
+        .and_then(|cache| cache.parent())
+        .map(|parent| parent.join("files"))
+        .filter(|files| files.is_dir())
+    {
+        return Some(files);
     }
-    mobile_writable_dir()
+    resolve_mobile_writable_dir(home, tmpdir)
 }
 
 /// 账号信息与设备密钥的落盘目录：与 `desktop.json` 同处 `~/.todo`，移动端
@@ -1257,6 +1282,104 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("desktop runtime failed")
+}
+
+#[cfg(test)]
+mod mobile_dir_tests {
+    use super::*;
+
+    /// `$HOME` wins when it exists; `$TMPDIR` is only a fallback.
+    ///
+    /// This is the 552f47a invariant: store resolution must never fail while a
+    /// writable app-private directory exists, and it must not prefer the cache.
+    #[test]
+    fn home_wins_over_tmpdir_when_it_exists() {
+        let home = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let resolved = resolve_mobile_writable_dir(
+            Some(home.path().to_path_buf()),
+            Some(tmp.path().to_path_buf()),
+        );
+        assert_eq!(resolved.as_deref(), Some(home.path()));
+    }
+
+    /// A `$HOME` that does not exist is skipped, not returned.
+    #[test]
+    fn a_missing_home_falls_through_to_tmpdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let resolved = resolve_mobile_writable_dir(
+            Some(PathBuf::from("/nonexistent/home/for/tests")),
+            Some(tmp.path().to_path_buf()),
+        );
+        assert_eq!(resolved.as_deref(), Some(tmp.path()));
+    }
+
+    /// With nothing resolvable the result is `None` — never a panic.
+    #[test]
+    fn no_environment_resolves_to_none() {
+        assert!(resolve_mobile_writable_dir(None, None).is_none());
+        assert!(resolve_mobile_data_dir(None, None).is_none());
+    }
+
+    /// `…/cache` resolves to its sibling `…/files` when that exists.
+    ///
+    /// This is the 09809ff ordering: the cache may be cleared between launches, so
+    /// long-lived data must go to `files`.
+    #[test]
+    fn cache_prefers_the_sibling_files_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let files = root.path().join("files");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&files).unwrap();
+
+        let resolved = resolve_mobile_data_dir(Some(cache), None);
+        assert_eq!(resolved.as_deref(), Some(files.as_path()));
+    }
+
+    /// When `files` is absent the cache itself is used rather than nothing.
+    #[test]
+    fn missing_files_falls_back_to_the_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let resolved = resolve_mobile_data_dir(Some(cache.clone()), None);
+        assert_eq!(resolved.as_deref(), Some(cache.as_path()));
+    }
+
+    /// `$HOME` is the last resort when `$TMPDIR` yields no `files` sibling.
+    #[test]
+    fn home_is_the_last_resort() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let home = tempfile::tempdir().unwrap();
+
+        let resolved = resolve_mobile_data_dir(Some(cache), Some(home.path().to_path_buf()));
+        assert_eq!(resolved.as_deref(), Some(home.path()));
+    }
+
+    /// Resolution never panics for any combination of present/absent inputs.
+    #[test]
+    fn resolution_never_panics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let cases = [
+            (None, None),
+            (Some(tmp.path().to_path_buf()), None),
+            (None, Some(home.path().to_path_buf())),
+            (
+                Some(tmp.path().to_path_buf()),
+                Some(home.path().to_path_buf()),
+            ),
+            (Some(PathBuf::from("")), Some(PathBuf::from(""))),
+        ];
+        for (tmpdir, home) in cases {
+            let _ = resolve_mobile_writable_dir(home.clone(), tmpdir.clone());
+            let _ = resolve_mobile_data_dir(tmpdir, home);
+        }
+    }
 }
 
 #[cfg(test)]

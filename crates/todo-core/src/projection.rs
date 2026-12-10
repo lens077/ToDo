@@ -63,10 +63,37 @@ pub struct Projection {
 }
 
 /// Rebuilds an ephemeral SQLite read model from one authoritative Markdown document.
+/// Derive the projected rows for one document, without a database.
+///
+/// This used to open an in-memory SQLite database, create the schema, insert every
+/// task, and read them back — for a pure field mapping. `task_rows` already computes
+/// all of it, so the round trip was pure overhead on the hottest path in the app:
+/// `DesktopBackend::derive` calls this on every snapshot, and a snapshot runs on every
+/// UI action and every file-watch reload.
 pub fn project_document(path: &Path, document: &Document) -> Result<Vec<ProjectedTask>> {
-    let mut projection = Projection::open_in_memory()?;
-    projection.rebuild(&[(path, document)])?;
-    projection.tasks()
+    Ok(task_rows(document, path)
+        .into_iter()
+        .map(|row| ProjectedTask {
+            id: row.id,
+            body: row.body,
+            completed: row.completed,
+            column: row.column,
+            indent_level: row.indent_level,
+            parent_id: row.parent_id,
+            due: row.due,
+            tags: row.tags,
+            assignees: row.assignees,
+            priority: row.priority,
+            order_key: row.order_key,
+            evidence: row.evidence,
+            deps: row.deps,
+            progress: row.progress,
+            failed_on: row.failed_on,
+            note: row.note,
+            file_path: row.file_path,
+            line: row.line,
+        })
+        .collect())
 }
 
 impl Projection {
