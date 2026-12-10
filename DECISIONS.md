@@ -306,3 +306,25 @@
 - **sync-web(网页端)**:粘贴 token 的流程对新服务端 401,本期不迁移(移动端/桌面是主入口),迁移列 T3 后续;`VIRGO_SYNC_WEB_DIR` 服务端能力保留。
 - **部署顺序(必须)**:①`make sync-secret`(派生公钥写 Secret)→ ②部署新 virgo-sync(ArgoCD 改 image.tag)→ ③安装新客户端 APK。乱序=旧客户端 401。客户端旧版本连新服务端会 401(未发布,无兼容负担)。
 - **回开条件**:若需要「无账号的机器间同步」再议(可加服务端本地旁路,不回共享 token)。
+
+## 决策⑪:官网发布搬回本机 —— 移除 CI 自动部署(2026-12-10 用户拍板)
+
+**问题**:镜像 73.5 MB,`Deploy site` 的 `image` job 从 GitHub runner(境外)推腾讯云 TCR(境内)走跨境链路。同一镜像实测推送耗时 **9.0s / 424.9s / >30min 超时**;历史 12 次部署 **7 success / 3 cancelled / 1 failure / 1 进行中**,失败率约 36%,3 次 cancelled 全部是卡满 `timeout-minutes: 30` 被取消。失败时 `gitops` job 被 skip,集群停在旧 tag。
+
+**根因不是超时值**:镜像构建只用 4 秒,卡在 `pushing layers`。放宽超时只是让失败更晚发生。本机到 TCR 建连实测 **0.13s**,与跨境链路是量级差异。
+
+**决策**:
+- `deploy.yml` 移除 `push: branches:[main]` 触发,只保留 `workflow_dispatch` 作应急通道。
+- 日常发布用 `make site-release`(本机):前置门禁 → 构建静态站 → 推镜像 → 回写 `values-prod.yaml` → 推 GitHub 并镜像 GitLab。
+- 拆成 `site-release-check / -build / -push / -write / -mirror` 五个可单独重跑的目标:跨境推送若仍失败,只重跑那一步。
+- `make site-release-pages` 只发 Cloudflare/EdgeOne,不动集群。
+
+**门禁**(`site-release-check`,失败即退出):
+1. `docker` / `docker buildx` / `linux/amd64` 容器可运行(否则构建出的镜像架构不对);
+2. 已登录 TCR(`~/.docker/config.json` 含 `ccr.ccs.tencentyun.com`);
+3. 工作区干净(发布要回写并提交 `values-prod.yaml`,脏工作区会让提交混入无关改动);
+4. `gitlab` remote 存在(ArgoCD 只认 GitLab,缺了则发布对集群不可见)。
+
+**回写格式**:`<sha>@sha256:<digest>`。只写 sha 会让同一 sha 的重新推送无法被 ArgoCD 识别;digest 让「同 commit 重建镜像」也可发布。
+
+**未改变的部分**:ArgoCD 仍从 GitLab main 同步;`make k8s-deploy`(helm 直推)保留作 bootstrap/回滚;Cloudflare/EdgeOne 的部署方式不变。

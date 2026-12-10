@@ -20,7 +20,7 @@
    NetworkPolicy→CiliumNetworkPolicy）、¥1 真实支付验签/金额/trade_no/账本全绿、
    官网三端 sponsor-api meta 已注入、支付按钮已上线。
 3. **Makefile 修复**：`sponsor-k8s-deploy` 去掉镜像重建依赖（digest tag 可用）；核实
-   GitLab 镜像由 deploy.yml gitops job 自动完成（GITLAB_TOKEN 已配置），无需改 CI。
+   GitLab 镜像由 `make site-release-mirror` 在本机完成（CI 自动部署已于 2026-12-10 移除，见 DECISIONS.md 决策⑪）。
 4. **`.env` 已删除**（凭据在 OpenBao，应用公钥可从开放平台查看）。
 5. **onboarding 拍板**（jrnlos 关闭，commit 395bbb5）：见 §3。
 

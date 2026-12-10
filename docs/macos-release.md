@@ -107,11 +107,11 @@ make package-macos OUTPUT_DIR=target/my-release
 
 | 副本 | 位置 | 作用 |
 | --- | --- | --- |
-| 站点 git | `web/public/dl/releases/<version>/` | 三端 CI 构建源，唯一完整副本（`deploy.yml` 从仓库构建） |
+| 站点 git | `web/public/dl/releases/<version>/` | 三端构建源，唯一完整副本（`make site-release` 在本机构建） |
 | EdgeOne 边缘 | `https://virgo-pages.apikv.com/dl/releases/<version>/` | **官方下载链接指向这里**（`content.*.mjs` 的 `dl` 常量），随 `make pages-deploy-eo` 分发 |
 | 对象存储桶 | `releases-virgo/<version>/`（S3/MinIO 协议，私有） | 冷备；边缘出问题时人工恢复的第三份 |
 
-路径对齐规则（借 Scorpius）：站点路径、桶对象键同为 `dl|releases…/<version>/<file>` 前缀不同的同一文件名，人肉对照不需要第二份索引。换版本时三处同步：`release-stage` → 提交 → 部署三端 → `bucket-push`。
+路径对齐规则（借 Scorpius）：站点路径、桶对象键同为 `dl|releases…/<version>/<file>` 前缀不同的同一文件名，人肉对照不需要第二份索引。换版本时三处同步：`release-stage` → 提交 → `make site-release`（本机发三端）→ `bucket-push`。
 
 为什么不从主站直下：virgo.apikv.com 经 Pangolin 隧道到 k1 集群，实测 ~0.6 MB/s；EdgeOne 边缘 ~3.4 MB/s。安装包是站点里唯一的大文件，把它留在隧道外是下载体验的全部差别。
 

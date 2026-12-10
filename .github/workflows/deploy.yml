@@ -1,21 +1,24 @@
 name: Deploy site
 
-# main 分支每次发布：构建静态站 → Cloudflare Pages + EdgeOne Pages →
-# 构建 amd64 镜像 → 回写 values-prod.yaml → ArgoCD 从 Git 同步到 k1 集群。
+# 发布改为**本机手动**执行，CI 不再自动部署。
 #
-# 需要仓库 Secrets：
-#   CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID  Cloudflare Pages 部署
-#   EDGEONE_TOKEN                                 EdgeOne Makers 部署
-#   TCR_USERNAME / TCR_PASSWORD                   腾讯云 TCR 推送
-# 缺任何一个时对应步骤会跳过并输出 warning，不会让整条流水线失败。
+# 原因：镜像 73.5 MB，从 GitHub runner（境外）推到腾讯云 TCR（境内）走跨境链路。
+# 实测同一镜像的推送耗时 9.0s / 424.9s / >30min 超时；历史 12 次部署里 3 次卡满
+# `timeout-minutes: 30` 被 cancel、1 次 failure，失败率约 36%。本机到 TCR 建连
+# 0.13s，是量级差异。
 #
-# Pangolin 资源没有 API 凭据，流水线把参数写进 Job Summary 和 artifact，
-# 由人一次性在面板里填写（virgo.apikv.com → k8s-cluster → 10.10.31.240:443）。
+# 日常发布用 `make site-release`（见 Makefile），在本机完成：
+#   构建静态站 → Cloudflare/EdgeOne → 推镜像到 TCR → 回写 values-prod → 镜像到 GitLab
+#
+# 本文件只保留 `workflow_dispatch` 作应急通道（本机不可用时）。不要恢复 push 触发。
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      skip_image:
+        description: "只发 Cloudflare/EdgeOne，不构建镜像（跳过 TCR 推送）"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -110,9 +113,11 @@ jobs:
 
   image:
     name: Build and push the site image
-    if: github.actor != 'github-actions[bot]'
+    if: github.actor != 'github-actions[bot]' && !inputs.skip_image
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 跨境推送实测 425s 成功过、也 30min 超时过；这里放宽到 45min 只为让应急
+    # 通道尽量成功。日常发布走 `make site-release`（本机），不依赖这个超时。
+    timeout-minutes: 45
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       digest: ${{ steps.meta.outputs.digest }}
