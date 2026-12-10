@@ -237,19 +237,8 @@ site-release-write: ## Write the image tag into values-prod.yaml and commit
 	@set -e; \
 	test -f target/site-image.digest || { echo "✗ 缺 target/site-image.digest —— 先 make site-release-push"; exit 1; }; \
 	digest=$$(cat target/site-image.digest); \
-	tag="$(K8S_TAG)@$$digest"; \
 	echo "== 回写 values-prod.yaml =="; \
-	python3 - "$$tag" <<-'PY'; \
-	import re, sys
-	from pathlib import Path
-	path = Path("web/deploy/chart/virgo/values-prod.yaml")
-	text = path.read_text()
-	updated, count = re.subn(r'(?m)^    tag: ".*"$$', f'    tag: "{sys.argv[1]}"', text, count=1)
-	if count != 1:
-	    raise SystemExit("values-prod.yaml 里没有找到唯一的 image.tag 行")
-	path.write_text(updated)
-	print(f"· tag = {sys.argv[1]}")
-	PY
+	python3 scripts/write-site-image-tag.py "$(K8S_TAG)" "$$digest"; \
 	if git diff --quiet -- web/deploy/chart/virgo/values-prod.yaml; then \
 	  echo "· tag 未变化，跳过提交"; \
 	else \
