@@ -7,6 +7,7 @@ use todo_cli::serve;
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -17,9 +18,11 @@ use serde::Serialize;
 use todo_core::{
     atomic_write, generate_task_id, parse_file, set_priority_changes, AiListFilter, AiOutcome,
     AiPruneOutcome, AiRecord, AiState, AiStore, AiUpsert, Change, CompletionOutcome,
-    CompletionPolicy, Error, History, InsertPosition, LlmSemanticReconciler, LockedWriter,
-    PriorityScope, ReconcileOptions, ReconcileReport, Reconciler, TokenKind, AI_FEED_SPEC,
-    AI_PRUNE_DAYS,
+    CompletionPolicy, DiffKind, Error, History, InsertPosition, KnowledgeDocument,
+    KnowledgeDocumentContent, KnowledgeFrontmatterEdit, KnowledgeHistoryEntry, KnowledgeSaveResult,
+    KnowledgeScanReport, KnowledgeSearchHit, LlmSemanticReconciler, LockedWriter, PriorityScope,
+    ReconcileOptions, ReconcileReport, Reconciler, TextDiff, TokenKind, WorkspaceStore,
+    AI_FEED_SPEC, AI_PRUNE_DAYS,
 };
 
 /// Overrides the global `~/.todo/ai/sessions.json` path. Tests use it so they
@@ -88,6 +91,78 @@ enum ContractCommand {
         /// Apply the planned writes. Omit to preview only.
         #[arg(long)]
         yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KnowledgeCommand {
+    /// Scan a registered project and refresh the knowledge index.
+    Scan {
+        /// Project ID or directory path.
+        #[arg(long)]
+        project: String,
+    },
+    /// List indexed documents, including tombstones.
+    List {
+        /// Project ID or directory path.
+        #[arg(long)]
+        project: String,
+    },
+    /// Full-text search over one project's documents.
+    Search {
+        /// Project ID or directory path.
+        #[arg(long)]
+        project: String,
+        query: String,
+    },
+    /// Print one document's text and CAS token.
+    Read {
+        #[arg(long)]
+        document: String,
+    },
+    /// Save one document with CAS. Provide --content or --frontmatter.
+    Save {
+        #[arg(long)]
+        document: String,
+        /// Hash returned by `knowledge read`; the save is refused when the file changed.
+        #[arg(long)]
+        base_hash: String,
+        /// New whole-file content. `-` reads stdin.
+        #[arg(long, conflicts_with = "frontmatter")]
+        content: Option<PathBuf>,
+        /// Edit known scalar frontmatter keys instead, as key=value. Repeatable.
+        #[arg(long = "frontmatter", conflicts_with = "content")]
+        frontmatter: Vec<String>,
+    },
+    /// Print restore points for one document.
+    History {
+        #[arg(long)]
+        document: String,
+    },
+    /// Show the left/right diff between the current file and one restore point.
+    Diff {
+        #[arg(long)]
+        document: String,
+        #[arg(long)]
+        version: u64,
+    },
+    /// Restore a version. Prints the diff and does nothing without --yes.
+    Restore {
+        #[arg(long)]
+        document: String,
+        #[arg(long)]
+        version: u64,
+        #[arg(long)]
+        base_hash: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Confirm (or override) a document's logical type.
+    Confirm {
+        #[arg(long)]
+        document: String,
+        #[arg(long = "type")]
+        logical_type: String,
     },
 }
 
@@ -194,6 +269,11 @@ enum Command {
     Ai {
         #[command(subcommand)]
         command: AiCommand,
+    },
+    /// Knowledge documents in the global workspace store: scan, read, edit, restore.
+    Knowledge {
+        #[command(subcommand)]
+        command: KnowledgeCommand,
     },
     /// Run and inspect Project Intelligence audits (shared AuditContext).
     Audit {
@@ -722,6 +802,7 @@ fn run(cli: &Cli) -> Result<u8, Error> {
         Command::Hooks { command } => run_hooks(cli, command),
         // Global store: must work in any directory, TODO.md or not.
         Command::Ai { command } => run_ai(cli, command),
+        Command::Knowledge { command } => run_knowledge(cli, command),
         Command::Audit {
             root,
             full,
@@ -3398,6 +3479,259 @@ fn views(document: &todo_core::Document) -> Vec<TaskView> {
         })
         .collect()
 }
+// ── Knowledge documents (docs/knowledge-editing-spec.md M4) ──────────────────
+
+#[derive(Serialize)]
+struct KnowledgeDocumentsData {
+    documents: Vec<KnowledgeDocument>,
+}
+
+#[derive(Serialize)]
+struct KnowledgeHitsData {
+    hits: Vec<KnowledgeSearchHit>,
+}
+
+#[derive(Serialize)]
+struct KnowledgeHistoryData {
+    entries: Vec<KnowledgeHistoryEntry>,
+}
+
+fn knowledge_store() -> Result<WorkspaceStore, Error> {
+    match std::env::var_os("TODO_WORKSPACE_STORE").filter(|value| !value.is_empty()) {
+        Some(path) => Ok(WorkspaceStore::new(PathBuf::from(path))),
+        None => WorkspaceStore::global(),
+    }
+}
+
+fn resolve_knowledge_project(store: &WorkspaceStore, selector: &str) -> Result<String, Error> {
+    let projects = store.list_projects()?;
+    if let Some(project) = projects.iter().find(|project| project.id == selector) {
+        return Ok(project.id.clone());
+    }
+    if let Some(project) = store.find_project_by_path(Path::new(selector))? {
+        return Ok(project.id);
+    }
+    Err(Error::WorkspaceProjectNotFound(selector.to_string()))
+}
+
+fn read_save_content(content: &Option<PathBuf>) -> Result<Option<String>, Error> {
+    let Some(path) = content else {
+        return Ok(None);
+    };
+    if path.as_path() == Path::new("-") {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|source| Error::Io {
+                path: PathBuf::from("<stdin>"),
+                source,
+            })?;
+        return Ok(Some(text));
+    }
+    fs::read_to_string(path)
+        .map(Some)
+        .map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })
+}
+
+fn parse_frontmatter_edits(values: &[String]) -> Result<Vec<KnowledgeFrontmatterEdit>, Error> {
+    values
+        .iter()
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').ok_or_else(|| {
+                Error::InvalidAlignment(format!("frontmatter 需要 key=value: {pair}"))
+            })?;
+            if key.is_empty() {
+                return Err(Error::InvalidAlignment(format!(
+                    "frontmatter 键不能为空: {pair}"
+                )));
+            }
+            Ok(KnowledgeFrontmatterEdit {
+                key: key.to_string(),
+                value: value.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn knowledge_save_human(result: &KnowledgeSaveResult) -> String {
+    match result.history_version {
+        Some(version) => format!(
+            "已保存 {}（还原点 v{version}）",
+            result.document.relative_path
+        ),
+        None => format!("无改动：{}", result.document.relative_path),
+    }
+}
+
+fn knowledge_documents_human(data: &KnowledgeDocumentsData) -> String {
+    data.documents
+        .iter()
+        .map(|document| {
+            let tombstone = if document.tombstone {
+                " [已删除]"
+            } else {
+                ""
+            };
+            format!(
+                "{}  {}  {}{}",
+                document.relative_path, document.title, document.logical_type, tombstone
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn knowledge_hits_human(data: &KnowledgeHitsData) -> String {
+    data.hits
+        .iter()
+        .map(|hit| format!("{}: {}", hit.document.relative_path, hit.snippet))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn knowledge_history_human(data: &KnowledgeHistoryData) -> String {
+    data.entries
+        .iter()
+        .map(|entry| {
+            format!(
+                "v{:06}  {}  {}  {}B  {}",
+                entry.version, entry.at, entry.op, entry.bytes, entry.relative_path
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn knowledge_diff_human(diff: &TextDiff) -> String {
+    let mut lines = Vec::new();
+    for hunk in &diff.hunks {
+        let (prefix, line) = match hunk.kind {
+            DiffKind::Context => (' ', hunk.left_line.or(hunk.right_line)),
+            DiffKind::Added => ('+', hunk.right_line),
+            DiffKind::Removed => ('-', hunk.left_line),
+        };
+        lines.push(format!(
+            "{prefix}{:>5} {}",
+            line.map_or_else(String::new, |line| line.to_string()),
+            hunk.text
+        ));
+    }
+    lines.join("\n")
+}
+
+fn run_knowledge(cli: &Cli, command: &KnowledgeCommand) -> Result<u8, Error> {
+    let store = knowledge_store()?;
+    match command {
+        KnowledgeCommand::Scan { project } => {
+            let project = resolve_knowledge_project(&store, project)?;
+            let report: KnowledgeScanReport = store.knowledge_scan(&project)?;
+            emit(cli, "todo.knowledge.scan.v1", report, |report| {
+                format!(
+                    "文档扫描完成：{} 个文件，索引 {} 个，未变 {}，墓碑 {}",
+                    report.scanned, report.indexed, report.unchanged, report.tombstoned
+                )
+            });
+        }
+        KnowledgeCommand::List { project } => {
+            let project = resolve_knowledge_project(&store, project)?;
+            let data = KnowledgeDocumentsData {
+                documents: store.knowledge_list(&project)?,
+            };
+            emit(
+                cli,
+                "todo.knowledge.list.v1",
+                data,
+                knowledge_documents_human,
+            );
+        }
+        KnowledgeCommand::Search { project, query } => {
+            let project = resolve_knowledge_project(&store, project)?;
+            let data = KnowledgeHitsData {
+                hits: store.knowledge_search(&project, query)?,
+            };
+            emit(cli, "todo.knowledge.search.v1", data, knowledge_hits_human);
+        }
+        KnowledgeCommand::Read { document } => {
+            let content: KnowledgeDocumentContent = store.knowledge_read(document)?;
+            emit(cli, "todo.knowledge.read.v1", content, |content| {
+                content.content.clone()
+            });
+        }
+        KnowledgeCommand::Save {
+            document,
+            base_hash,
+            content,
+            frontmatter,
+        } => {
+            let result = match (read_save_content(content)?, frontmatter.is_empty()) {
+                (Some(text), true) => store.knowledge_save(document, base_hash, &text)?,
+                (None, false) => {
+                    let edits = parse_frontmatter_edits(frontmatter)?;
+                    store.knowledge_save_frontmatter(document, base_hash, &edits)?
+                }
+                _ => {
+                    return Err(Error::InvalidAlignment(
+                        "save 需要 --content 或 --frontmatter（二选一）".to_string(),
+                    ));
+                }
+            };
+            emit(cli, "todo.knowledge.save.v1", result, knowledge_save_human);
+        }
+        KnowledgeCommand::History { document } => {
+            let data = KnowledgeHistoryData {
+                entries: store.knowledge_history(document)?,
+            };
+            emit(
+                cli,
+                "todo.knowledge.history.v1",
+                data,
+                knowledge_history_human,
+            );
+        }
+        KnowledgeCommand::Diff { document, version } => {
+            let diff = store.knowledge_history_diff(document, *version)?;
+            emit(cli, "todo.knowledge.diff.v1", diff, knowledge_diff_human);
+        }
+        KnowledgeCommand::Restore {
+            document,
+            version,
+            base_hash,
+            yes,
+        } => {
+            if !yes {
+                let diff = store.knowledge_history_diff(document, *version)?;
+                emit(cli, "todo.knowledge.diff.v1", diff, |diff| {
+                    format!(
+                        "{}\n\n未写入；确认后加 --yes 恢复。",
+                        knowledge_diff_human(diff)
+                    )
+                });
+            } else {
+                let result = store.knowledge_restore(document, *version, base_hash)?;
+                emit(
+                    cli,
+                    "todo.knowledge.restore.v1",
+                    result,
+                    knowledge_save_human,
+                );
+            }
+        }
+        KnowledgeCommand::Confirm {
+            document,
+            logical_type,
+        } => {
+            let confirmed: KnowledgeDocument = store.knowledge_confirm(document, logical_type)?;
+            emit(cli, "todo.knowledge.confirm.v1", confirmed, |confirmed| {
+                format!("{}  →  {}", confirmed.relative_path, confirmed.logical_type)
+            });
+        }
+    }
+    Ok(0)
+}
+
 fn emit<T: Serialize>(cli: &Cli, schema: &'static str, data: T, human: impl FnOnce(&T) -> String) {
     if cli.json {
         println!(

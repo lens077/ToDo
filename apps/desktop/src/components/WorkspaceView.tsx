@@ -7,6 +7,7 @@
  * directory; deleting the registry entry is a separate, explicit action.
  */
 import * as React from 'react';
+import { confirmDiscardKnowledgeChanges } from '../lib/knowledge';
 import { workspace, type WorkspaceSummary } from '../lib/workspace';
 import { isAndroidRuntime } from '../lib/platform';
 import { Icon } from './Icon';
@@ -201,9 +202,17 @@ export function WorkspaceView({ onOpenProject, openProjectPath }: WorkspaceViewP
                         type="button"
                         className="ws-tool"
                         aria-expanded={expandedProjectId === project.id}
-                        onClick={() =>
-                          setExpandedProjectId((current) => (current === project.id ? null : project.id))
-                        }
+                        onClick={() => {
+                          if (
+                            expandedProjectId !== project.id &&
+                            !confirmDiscardKnowledgeChanges()
+                          ) {
+                            return;
+                          }
+                          setExpandedProjectId((current) =>
+                            current === project.id ? null : project.id,
+                          );
+                        }}
                       >
                         <Icon name="panel-right" /> 档案
                       </button>
@@ -216,7 +225,10 @@ export function WorkspaceView({ onOpenProject, openProjectPath }: WorkspaceViewP
                           type="button"
                           className="button-primary"
                           disabled={busyKey !== null}
-                          onClick={() => void onOpenProject(project.id)}
+                          onClick={() => {
+                            if (!confirmDiscardKnowledgeChanges()) return;
+                            void onOpenProject(project.id);
+                          }}
                         >
                           打开
                         </button>

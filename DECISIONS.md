@@ -328,3 +328,28 @@
 **回写格式**:`<sha>@sha256:<digest>`。只写 sha 会让同一 sha 的重新推送无法被 ArgoCD 识别;digest 让「同 commit 重建镜像」也可发布。
 
 **未改变的部分**:ArgoCD 仍从 GitLab main 同步;`make k8s-deploy`(helm 直推)保留作 bootstrap/回滚;Cloudflare/EdgeOne 的部署方式不变。
+
+## 决策⑫:知识文档可被显式编辑 —— 把「永不改写」修订为「永不隐式改写」(2026-12-11 用户拍板)
+
+对应 `docs/knowledge-editing-spec.md` 与 `TODO.md` `z2vuzv`。原边界写在 `crates/todo-core/src/knowledge.rs` 文件头:「existing documents are indexed in place — never moved, rewritten, or renamed.」这条边界保护了用户目录,但也把「改一段 agent 规则 / 改一篇项目文档」推回 Finder 与 IDE。本决策只放宽写入一个维度,其余不变。
+
+- **新边界**:应用永不隐式改写知识文件。只有用户对单个文件发出显式保存时,才写入该文件;写入只替换用户改动的文本,不格式化、不重排、不移动、不重命名;每次写入可回滚。扫描、索引、分类、搜索、`todo serve` 的只读语义全部不变。
+- **保存协议**:整文件 CAS(`base_hash` 由读取时的磁盘内容计算)→ 文件锁 → 历史记录 → 原子替换 → 同一次调用内更新标题/哈希/mtime/FTS。读取后文件被外部修改,保存返回 `conflict`,磁盘不变;不提供「强制覆盖」——覆盖会无提示地抹掉 agent 或另一台设备的编辑。
+- **字节保真**:未编辑的行逐字节保留;纯 CRLF 文件保存后仍是 CRLF;带 BOM 的文件写回时恢复 BOM。混合行尾文档在 v1 标记为不可编辑(HTML `textarea` 会把 CRLF 归一成 LF,无法做到逐字节保真;诚实拒绝优于静默重写)。
+- **还原点位置**:`~/.todo/workspace/knowledge-history/<project_id>/`(应用状态目录),不在 `~/.agents/skills` 这类共享目录里生成 `.todo/`。每项目保留最近 100 个版本;裁剪失败不影响保存结果。备选的项目内 `.todo/` 因污染用户目录(尤其技能库)被否决。
+- **CAS 令牌**:沿用索引现有的 `DefaultHasher` 哈希,作为会话内令牌足够;跨 Rust 版本打开的旧编辑器会得到 `conflict`(安全方向)。换 SHA-256 需要同时迁移索引哈希,列为后续评估,不在本版。
+- **空文件**:允许保存,但界面二次确认「这会清空该文件的全部内容」。
+- **符号链接**:写入前检查目标,符号链接一律拒绝;扫描继续不跟随符号链接目录(本机 `ego-browser` 这类技能不会出现在列表里,记录为已知限制,支持需另立需求)。
+- **非目标**:新建/删除/重命名/移动、多端同步、HTTP/CLI 写入口、自动保存、自动合并、WYSIWYG。
+- **M3 追加(2026-12-11)**:结构化 frontmatter 表单已实现,但只编辑 `name` / `description` / `tags` 的顶层标量;序列/映射/块标量保持只读并提示用源码编辑。写回只替换值区间,引号风格、注释、未知键、键顺序、CRLF 与 BOM 原样保留。理由:表单只应改写用户明确选择的值,不应重排 YAML 结构。
+- **回开条件**:若需要移动/重命名或结构化 frontmatter 编辑,按 spec 的 M3/M4 另立需求;若要跨设备编辑,先解决知识域同步的冲突模型,不复用阅读库同步。
+
+## 决策⑬:知识编辑的本地 CLI 写入口(M4 局部,2026-12-11)
+
+对应 `TODO.md` `axut20` / `w6rpie`。spec 的 M4 把 `todo serve`、CLI、同步并列为「各自另立需求」。本次只落地**本地 CLI** 这一片,不碰 HTTP 写入口与多端同步:
+
+- **命令面**:`todo knowledge scan|list|search|read|save|history|diff|restore|confirm`,项目用 `--project <id|path>`,文档用 `--document <id>`,与桌面端共享同一 `WorkspaceStore`。
+- **安全边界**:写入口复用整文件 CAS、项目级还原点、锁与原子替换;`restore` 默认只打印 diff,必须显式 `--yes`;冲突退出码 5,锁超时 4,与既有 CLI 约定一致。项目必须已在工作空间注册,CLI 不隐式 `add_project`(不在命令行改写注册表)。
+- **frontmatter**:`save --frontmatter key=value` 走 M3 的「只替换值区间」;`--content` 与 `--frontmatter` 二选一。
+- **不做**:`todo serve` 的 HTTP 写入口、多端同步、移动端编辑;这些需要各自的鉴权/冲突模型,继续按 spec「另立需求」。
+- **回开条件**:若要让 agent 通过 HTTP 编辑知识文档,先定义本地鉴权(loopback token)与审计,再复用同一 `knowledge_save` 管线;同步需先解决知识域与阅读库的边界(ADR-0003 不变)。

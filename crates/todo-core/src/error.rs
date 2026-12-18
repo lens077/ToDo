@@ -116,6 +116,14 @@ pub enum Error {
     RawWriteVerification { path: PathBuf },
     #[error("raw-write backup `{id}` was not found")]
     RawBackupMissing { id: String },
+    #[error("知识文档不存在: {0}")]
+    KnowledgeNotFound(String),
+    #[error("知识文档只读: {0}")]
+    KnowledgeReadOnly(String),
+    #[error("知识文档超过 {limit} 字节上限")]
+    KnowledgeTooLarge { limit: u64 },
+    #[error("知识文档还原点不存在: {0}")]
+    KnowledgeHistoryVersionNotFound(u64),
 }
 
 impl Error {

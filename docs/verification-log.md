@@ -1512,3 +1512,43 @@ file=…/images/<id>/cover.jpg size=843848
 5. **日期美化**：`relativeTimeWithDate`（≥1 天 → 「29 天前（8月27日）」，跨年带年份；当天以内不变）——文章卡与随记卡 meta 生效。
 6. **验证**：todo-core 212 passed、sync-server 13 passed、`--test sync` 集成 roundtrip（含 added_at 断言）绿、tsc 0 错、check-quick 87s 绿、APK 重建签名通过。手工验证：本地 virgo-sync + 真实私钥令牌，stub 继承 addedAt、min 收敛逐项确认。踩过的坑：①serde 字段名——JSON 是 `addedAt`，结构体忘 rename 反序列化成 None；②集成测试用陈旧 virgo-sync 二进制（server_bin 只查存在性）——改为总是 `cargo build -p sync-server`（fresh 时 no-op）；③loopback_page 的 BRAND_ICON_PNG 常量插进了 `#[cfg(not(target_os="android"))]` 门与函数之间，导致函数在 Android 目标脱门编译失败——cfg 归位后双目标过。
 7. **部署**：无服务端接口变更（`/links` 只新增可选字段），线上 a75aec3 兼容；无需重新部署。客户端体验修复随下次 APK/桌面构建生效。
+
+## 2026-12-11 知识文档显式编辑（M0–M2，决策⑫）
+
+1. **边界修订**：`knowledge.rs` 的「never rewritten」改为「永不隐式改写」——只有单文件显式保存才写，写入只替换用户改动的文本，不格式化/不移动/不重命名，每次可回滚。决策见 `DECISIONS.md` 决策⑫。
+2. **内核**（`crates/todo-core/src/knowledge_edit.rs`）：`knowledge_save` 走「锁 → CAS → 历史 → 二次校验 → 原子替换 → 索引/FTS 同步」；`knowledge_restore` 按快照原始字节写回并先记录当前状态；还原点放 `~/.todo/workspace/knowledge-history/<project_id>/`（100 版保留），锁文件放 `knowledge-locks/`，不污染共享技能目录。结构化错误新增 `KnowledgeNotFound` / `KnowledgeReadOnly` / `KnowledgeTooLarge` / `KnowledgeHistoryVersionNotFound`。
+3. **读取契约**：`knowledge_read` 返回 `content` / `base_hash` / `line_ending` / `bom` / `editable` / `read_only_reason`；混合行尾与墓碑文档只读并给出原因，BOM 从编辑器内容剥离、保存时恢复。
+4. **桌面**：Tauri 命令 `knowledge_save` / `knowledge_preview` / `knowledge_history` / `knowledge_history_diff` / `knowledge_restore`；`KnowledgeWriteError` 按 `kind` 序列化（conflict / read_only / too_large / invalid_utf8 / locked / not_found / io）。`ProjectDetailPanel` 增加编辑器、脏状态、文档/项目/窗口离开保护、冲突横幅（重新加载 / 复制我的修改，无强制覆盖）、历史列表与 diff、预览；`knowledge.ts` mock 同契约。
+5. **验证（实际命令）**：`cargo test -p todo-core --test knowledge_edit` 14 passed（A1–A8 + BOM + 路径逃逸 + 历史按路径隔离 + proptest）；`cargo test -p todo-core --lib knowledge` 11 passed；`cargo test -p todo-core --test desktop` 22 passed；`pnpm e2e` 196 passed / 16 skipped（新增 `knowledge-editing.spec.ts` 5 例全绿）；`make check-quick` 绿（142s，Rust fmt+clippy+workspace test+contract check 与 web 构建并行）。
+6. **属性测试捕获的真实缺陷**：无 BOM 文件首字符为 U+FEFF 时，旧实现把它当 BOM 吞掉；`TextFormat::apply` 改为只在文件本身带 BOM 时处理，proptest 回归通过。
+7. **未验**：Tauri webview 的 `beforeunload` 关窗拦截需真实桌面手测；混合行尾/符号链接/超限/非 UTF-8 的界面文案仅由 Rust 集成测试与 Playwright mock 覆盖，未在真实项目目录手测。M3/M4 未开工。
+
+## 2026-12-11 知识文档结构化 frontmatter（M3，决策⑫追加）
+
+1. **范围**：只识别 `name` / `description` / `tags` 三个顶层标量键；序列（`[a, b]`）、映射、块标量（`|` / `>`）在表单里只读并给出原因，继续用源码编辑。
+2. **内核**（`crates/todo-core/src/knowledge_frontmatter.rs`）：行级扫描记录每个值的字节区间与引号风格；`knowledge_save_frontmatter` 复用「锁 → CAS → 历史 → 二次校验 → 原子替换 → 索引/FTS」管线，写回只替换值区间。引号风格保持（`"..."` / `'...'` / plain），plain 不安全值自动加双引号；空值 + 注释、CRLF、BOM、未知键、键顺序均逐字节保留。历史操作名 `knowledge-frontmatter`。
+3. **读取契约**：`knowledge_read` 返回 `frontmatter_present` 与 `frontmatter[]`（`key` / `value` / `value_kind` / `editable` / `read_only_reason`）；阅读投影先剥离 frontmatter，不再把元数据渲染进正文。
+4. **桌面**：`ProjectDetailPanel` 新增「文档元数据」表单（标量输入、只读字段提示、保存元数据、`aria-live` 状态）；冲突走既有横幅（重新加载 / 复制我的修改）；元数据脏状态纳入文档/项目/窗口离开保护。`lib/knowledge.ts` mock 同契约（含区间扫描与写回、`knowledge-frontmatter` 历史）。
+5. **验证（实际命令）**：`cargo test -p todo-core --lib knowledge_frontmatter` 8 passed（含 proptest 区间保真）；`cargo test -p todo-core --test knowledge_frontmatter` 10 passed；`cargo test -p todo-core` 全绿；`pnpm e2e` 197 passed / 16 skipped（新增 frontmatter 表单 + 冲突例）；`make check-quick` 绿（131s）。
+6. **未验**：真实 `SKILL.md` 的 frontmatter 手测；YAML 别名/锚点（`&a` / `*a`）未纳入识别，遇到时按普通标量显示，建议继续用源码编辑。M4（`todo serve` / CLI / 同步写入口）未开工。
+
+## 2026-12-11 知识编辑自验证补强（不变量测试）
+
+1. **并发**：4 个线程同时用同一 `base_hash` 保存同一文档，断言恰好 1 个成功、3 个 `ConcurrentModification`，磁盘等于赢家内容（`concurrent_saves_serialize_on_the_document_lock`）。
+2. **索引失败**：用 `BEFORE UPDATE ON knowledge_documents` 触发器强制索引更新失败，断言文件已写、还原点存在、`indexed:false`；移除触发器后 `knowledge_scan` 自愈且搜索命中（`index_failure_writes_the_file_and_reports_unindexed_until_rescan`）。
+3. **历史保留与持久化**：连续 103 次保存后历史恰为 100 条、最旧版本为 v4；用同一状态目录重开 `WorkspaceStore` 仍能读到 100 条（`history_keeps_the_newest_versions_and_survives_reopen`）。
+4. **边界与删除**：512 KiB 整可编辑、+1 返回 `KnowledgeTooLarge`；读取后删除文件，保存失败且不复活文件、不产生还原点（`size_limit_is_inclusive`、`deleting_the_file_after_read_does_not_resurrect_it`）。
+5. **Frontmatter 边界**：父目录符号链接指向项目外时拒绝写回，外部文件逐字节不变；frontmatter 历史 diff 的 removed/added 方向正确；任意 Unicode 文本解析不 panic 且区间均为合法 UTF-8 边界，用当前值编辑恒为 no-op（`parent_directory_symlink_outside_the_root_is_rejected`、`history_diff_reports_the_frontmatter_value_change`、`arbitrary_text_never_panics_and_ranges_are_valid`）。
+6. **未知版本**：`knowledge_history_diff` / `knowledge_restore` 对不存在的版本返回 `KnowledgeHistoryVersionNotFound`，不猜测、不写盘。
+7. **E2E**：新增元数据脏状态离开保护、历史 diff 行渲染、无 frontmatter 文档不渲染表单；全套 198 passed / 16 skipped。
+8. **验证（实际命令）**：`cargo test -p todo-core` 全绿（knowledge_edit 21、knowledge_frontmatter 9+13）；`pnpm e2e` 198 passed / 16 skipped；`make check-quick` 绿（140s）；`todo contract check` ok；`todo lint` no issues。
+
+## 2026-12-11 知识编辑 M4 局部与真实语料自验证
+
+1. **YAML 结构只读**：`&anchor` / `*alias` / `!tag` 识别为 `complex`，表单只读并提示「锚点 / 别名 / 标签请用源码编辑」；写回请求返回 `KnowledgeReadOnly`，源文件逐字节不变（unit `anchors_aliases_and_tags_are_read_only` + mock 同分支）。
+2. **本地 CLI**（`crates/todo-cli/src/main.rs`）：新增 `todo knowledge scan|list|search|read|save|history|diff|restore|confirm`。项目选择器接受 ID 或目录；`save` 支持 `--content <file|->` 与 `--frontmatter key=value` 二选一；`restore` 无 `--yes` 只打印 diff；JSON 信封 `{schema, ok, data}`；错误退出码沿用冲突 5 / 锁超时 4。
+3. **CLI 集成测试**（`crates/todo-cli/tests/knowledge.rs`，3 例）：scan → list → read → save → 搜索；陈旧 `base_hash` 退出码 5 且磁盘不变；frontmatter 保存、history、diff、restore 预览/`--yes`、confirm；路径选择器与用法错误。
+4. **真实语料自验证**（`crates/todo-core/tests/knowledge_real_corpus.rs`，`#[ignore]`）：只读扫描真实 `~/.agents/skills`——672 个 Markdown、79 个 `SKILL.md`、79 个带 frontmatter；对其中一份文档做临时副本的 save/restore，恢复后逐字节等于原文。真实目录未被写入。
+5. **验证（实际命令）**：`cargo test -p todo-core -p todo-cli` 全绿（knowledge_edit 21、knowledge_frontmatter 10+13、CLI 3）；`cargo test -p todo-core --test knowledge_real_corpus -- --ignored` 1 passed；`pnpm e2e` 198 passed / 16 skipped；`make check-quick` 绿（140s）；`todo contract check` ok；`todo lint` no issues。
+6. **未做**：`todo serve` HTTP 写入口、多端同步（spec M4 剩余，需独立鉴权/冲突模型）；稳定哈希迁移；真实桌面窗口关闭手测。
+

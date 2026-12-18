@@ -9,11 +9,17 @@ import { linkifyBareUrls } from '../lib/links';
 import { useLinkMenu } from '../lib/linkMenu';
 import {
   knowledge,
+  confirmDiscardKnowledgeChanges,
+  setKnowledgeDirty,
   LOGICAL_TYPES,
   LOGICAL_TYPE_LABELS,
+  type KnowledgeDiff,
   type KnowledgeDocument,
   type KnowledgeDocumentContent,
+  type KnowledgeHistoryEntry,
+  type KnowledgeSaveResult,
   type KnowledgeSearchHit,
+  type KnowledgeWriteError,
   type LogicalType,
 } from '../lib/knowledge';
 import { isTauriRuntime } from '../lib/workspace';
@@ -43,11 +49,53 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
   const [declaredDraft, setDeclaredDraft] = React.useState('');
   const [documents, setDocuments] = React.useState<KnowledgeDocument[] | null>(null);
   const [openDocument, setOpenDocument] = React.useState<KnowledgeDocumentContent | null>(null);
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState('');
+  const [saving, setSaving] = React.useState(false);
+  const [saveState, setSaveState] = React.useState<'idle' | 'dirty' | 'saved' | 'failed'>('idle');
+  const [saveError, setSaveError] = React.useState<KnowledgeWriteError | null>(null);
+  const [conflict, setConflict] = React.useState(false);
+  const [previewHtml, setPreviewHtml] = React.useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [historyEntries, setHistoryEntries] = React.useState<KnowledgeHistoryEntry[] | null>(null);
+  const [historyDiff, setHistoryDiff] = React.useState<KnowledgeDiff | null>(null);
+  const [frontmatterDraft, setFrontmatterDraft] = React.useState<Record<string, string>>({});
+  const [savingMeta, setSavingMeta] = React.useState(false);
+  const [metaStatus, setMetaStatus] = React.useState<string | null>(null);
+  const editorRef = React.useRef<HTMLTextAreaElement | null>(null);
   const docLinks = useLinkMenu();
   const docBodyRef = React.useRef<HTMLDivElement | null>(null);
   React.useEffect(() => {
     if (docBodyRef.current) linkifyBareUrls(docBodyRef.current);
   }, [openDocument]);
+
+  const textDirty = editing && openDocument !== null && draft !== openDocument.content;
+  const metaDirty =
+    openDocument !== null &&
+    openDocument.frontmatter.some(
+      (field) =>
+        field.editable && (frontmatterDraft[field.key] ?? field.value) !== field.value,
+    );
+  const dirty = textDirty || metaDirty;
+
+  React.useEffect(() => {
+    setKnowledgeDirty(dirty && openDocument ? openDocument.relative_path : null);
+    return () => setKnowledgeDirty(null);
+  }, [dirty, openDocument]);
+
+  React.useEffect(() => {
+    if (!dirty) return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [dirty]);
+
+  React.useEffect(() => {
+    if (editing) editorRef.current?.focus();
+  }, [editing]);
 
   const [knowledgeQuery, setKnowledgeQuery] = React.useState('');
   const [knowledgeHits, setKnowledgeHits] = React.useState<KnowledgeSearchHit[] | null>(null);
@@ -142,6 +190,7 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
   }, [declaredDraft, projectId]);
 
   const scanDocuments = React.useCallback(async () => {
+    if (!confirmDiscardKnowledgeChanges()) return;
     setBusy('knowledge');
     try {
       const report = await knowledge.scan(projectId);
@@ -156,17 +205,219 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
     }
   }, [projectId]);
 
+  const frontmatterDraftFor = (document: KnowledgeDocumentContent) =>
+    Object.fromEntries(document.frontmatter.map((field) => [field.key, field.value]));
+
+  const resetEditor = React.useCallback((document: KnowledgeDocumentContent) => {
+    setOpenDocument(document);
+    setDraft(document.content);
+    setFrontmatterDraft(frontmatterDraftFor(document));
+    setEditing(false);
+    setPreviewHtml(null);
+    setConflict(false);
+    setSaveError(null);
+    setSaveState('idle');
+    setMetaStatus(null);
+    setHistoryOpen(false);
+    setHistoryEntries(null);
+    setHistoryDiff(null);
+  }, []);
+
   const openDoc = React.useCallback(async (documentId: string) => {
+    if (!confirmDiscardKnowledgeChanges()) return;
     setBusy(`doc:${documentId}`);
     try {
-      setOpenDocument(await knowledge.read(documentId));
+      resetEditor(await knowledge.read(documentId));
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(null);
     }
-  }, []);
+  }, [resetEditor]);
+
+  const startEditing = React.useCallback(() => {
+    if (!openDocument?.editable) return;
+    if (metaDirty && !window.confirm('元数据表单有未保存的修改，切换到源码编辑会丢弃它们。继续？')) {
+      return;
+    }
+    setFrontmatterDraft(frontmatterDraftFor(openDocument));
+    setDraft(openDocument.content);
+    setPreviewHtml(null);
+    setConflict(false);
+    setSaveError(null);
+    setSaveState('idle');
+    setEditing(true);
+  }, [metaDirty, openDocument]);
+
+  const cancelEditing = React.useCallback(() => {
+    if (!openDocument) return;
+    if (draft !== openDocument.content && !window.confirm('放弃未保存的修改？')) return;
+    resetEditor(openDocument);
+  }, [draft, openDocument, resetEditor]);
+
+  const saveDocument = React.useCallback(async () => {
+    if (!openDocument || saving) return;
+    if (draft.trim() === '' && !window.confirm('这会清空该文件的全部内容，确定保存？')) return;
+    setSaving(true);
+    try {
+      const result: KnowledgeSaveResult = await knowledge.save(
+        openDocument.id,
+        openDocument.base_hash,
+        draft,
+      );
+      const fresh = await knowledge.read(openDocument.id);
+      setOpenDocument(fresh);
+      setDraft(fresh.content);
+      setFrontmatterDraft(frontmatterDraftFor(fresh));
+      setConflict(false);
+      setSaveError(null);
+      setSaveState('saved');
+      setPreviewHtml(null);
+      setDocuments((current) =>
+        current?.map((document) => (document.id === result.document.id ? result.document : document)) ?? current,
+      );
+      if (!result.indexed) setStatus('已保存；索引稍后刷新');
+      if (historyOpen) setHistoryEntries(await knowledge.history(openDocument.id));
+    } catch (cause) {
+      const failure = cause as KnowledgeWriteError;
+      if (failure?.kind === 'conflict') {
+        setConflict(true);
+        setSaveError(null);
+      } else {
+        setSaveError(failure);
+      }
+      setSaveState('failed');
+      // Keep the dirty buffer: a failed save must never lose user input.
+    } finally {
+      setSaving(false);
+    }
+  }, [draft, historyOpen, openDocument, saving]);
+
+  const saveFrontmatter = React.useCallback(async () => {
+    if (!openDocument || savingMeta) return;
+    const edits = openDocument.frontmatter
+      .filter(
+        (field) =>
+          field.editable &&
+          (frontmatterDraft[field.key] ?? field.value) !== field.value,
+      )
+      .map((field) => ({
+        key: field.key,
+        value: frontmatterDraft[field.key] ?? field.value,
+      }));
+    if (edits.length === 0) return;
+    setSavingMeta(true);
+    try {
+      const result = await knowledge.saveFrontmatter(
+        openDocument.id,
+        openDocument.base_hash,
+        edits,
+      );
+      const fresh = await knowledge.read(openDocument.id);
+      resetEditor(fresh);
+      setMetaStatus('元数据已保存');
+      setDocuments((current) =>
+        current?.map((document) =>
+          document.id === result.document.id ? result.document : document,
+        ) ?? current,
+      );
+    } catch (cause) {
+      const failure = cause as KnowledgeWriteError;
+      if (failure?.kind === 'conflict') {
+        setConflict(true);
+      } else {
+        setSaveError(failure);
+      }
+      setSaveState('failed');
+    } finally {
+      setSavingMeta(false);
+    }
+  }, [frontmatterDraft, openDocument, resetEditor, savingMeta]);
+
+  const reloadAfterConflict = React.useCallback(async () => {
+    if (!openDocument) return;
+    try {
+      resetEditor(await knowledge.read(openDocument.id));
+      setStatus('已重新加载磁盘内容');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [openDocument, resetEditor]);
+
+  const copyMyEdits = React.useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(draft);
+      setStatus('当前修改已复制到剪贴板');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [draft]);
+
+  const togglePreview = React.useCallback(async () => {
+    if (previewHtml !== null) {
+      setPreviewHtml(null);
+      return;
+    }
+    setPreviewHtml(await knowledge.preview(draft));
+  }, [draft, previewHtml]);
+
+  const toggleHistory = React.useCallback(async () => {
+    if (!openDocument) return;
+    if (historyOpen) {
+      setHistoryOpen(false);
+      return;
+    }
+    try {
+      setHistoryEntries(await knowledge.history(openDocument.id));
+      setHistoryDiff(null);
+      setHistoryOpen(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [historyOpen, openDocument]);
+
+  const showVersion = React.useCallback(async (version: number) => {
+    if (!openDocument) return;
+    try {
+      setHistoryDiff(await knowledge.diff(openDocument.id, version));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [openDocument]);
+
+  const restoreVersion = React.useCallback(async (version: number) => {
+    if (!openDocument) return;
+    if (draft !== openDocument.content && !window.confirm('当前有未保存的修改，恢复会丢弃它们。继续？')) return;
+    if (!window.confirm(`恢复到版本 v${version}？当前内容会先记录为新的还原点。`)) return;
+    try {
+      await knowledge.restore(openDocument.id, version, openDocument.base_hash);
+      const fresh = await knowledge.read(openDocument.id);
+      resetEditor(fresh);
+      setStatus(`已恢复到版本 v${version}`);
+      setDocuments((current) =>
+        current?.map((document) =>
+          document.id === fresh.id
+            ? {
+                ...document,
+                title: fresh.title,
+                modified_at: fresh.modified_at,
+                indexed_at: fresh.indexed_at,
+              }
+            : document,
+        ) ?? current,
+      );
+    } catch (cause) {
+      const failure = cause as KnowledgeWriteError;
+      if (failure?.kind === 'conflict') {
+        setConflict(true);
+        setEditing(true);
+      } else {
+        setSaveError(failure);
+      }
+      setSaveState('failed');
+    }
+  }, [draft, openDocument, resetEditor]);
 
   const searchDocuments = React.useCallback(async () => {
     const trimmed = knowledgeQuery.trim();
@@ -474,17 +725,217 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
         {documents && documents.length === 0 && <p className="ai-empty">没有找到 Markdown 文档。</p>}
         {openDocument && (
           <article className="ws-reader" data-testid="knowledge-reader">
-            <h3>{openDocument.title}</h3>
-            <p className="ws-project__meta">
-              {openDocument.relative_path} · {LOGICAL_TYPE_LABELS[openDocument.logical_type]} · HTML 由 Markdown 重建，不落盘
-            </p>
-            <div
-              ref={docBodyRef}
-              className="ws-reader__content"
-              onClick={docLinks.openFromEvent}
-              dangerouslySetInnerHTML={{ __html: openDocument.content_html }}
-            />
+            <div className="ws-reader__head">
+              <div className="ws-reader__heading">
+                <h3>{openDocument.title}</h3>
+                <p className="ws-project__meta">
+                  {openDocument.relative_path} · {LOGICAL_TYPE_LABELS[openDocument.logical_type]} · HTML 由 Markdown 重建，不落盘
+                </p>
+              </div>
+              <div className="ws-reader__actions">
+                {!editing ? (
+                  <>
+                    <button
+                      type="button"
+                      className="ws-tool"
+                      disabled={!openDocument.editable || busy !== null}
+                      title={openDocument.read_only_reason ?? '编辑这份文档'}
+                      onClick={startEditing}
+                    >
+                      编辑
+                    </button>
+                    <button type="button" className="ws-tool" onClick={() => void toggleHistory()}>
+                      历史
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="button-primary"
+                      disabled={!textDirty || saving}
+                      onClick={() => void saveDocument()}
+                    >
+                      保存
+                    </button>
+                    <button type="button" className="ws-tool" onClick={cancelEditing}>
+                      取消
+                    </button>
+                    <button type="button" className="ws-tool" onClick={() => void togglePreview()}>
+                      {previewHtml !== null ? '返回编辑' : '预览'}
+                    </button>
+                    <span className="ws-reader__status" aria-live="polite">
+                      {saving
+                        ? '保存中…'
+                        : conflict
+                          ? '保存被拒绝：文件已在外部修改'
+                          : saveError
+                            ? '保存失败'
+                            : saveState === 'saved'
+                              ? '已保存'
+                              : dirty
+                                ? '未保存'
+                                : '无改动'}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            {!openDocument.editable && (
+              <p className="ws-reader__note" role="status">
+                只读：{openDocument.read_only_reason}
+              </p>
+            )}
+            {conflict && (
+              <div className="ws-reader__conflict" role="alert" data-testid="knowledge-conflict">
+                <span>文件已在外部修改，保存被拒绝。</span>
+                <button type="button" className="ws-tool" onClick={() => void reloadAfterConflict()}>
+                  重新加载
+                </button>
+                <button type="button" className="ws-tool" onClick={() => void copyMyEdits()}>
+                  复制我的修改
+                </button>
+              </div>
+            )}
+            {saveError && (
+              <p className="ws-reader__error" role="alert">
+                {saveError.message}
+              </p>
+            )}
+            {editing ? (
+              previewHtml !== null ? (
+                <div
+                  className="ws-reader__content"
+                  data-testid="knowledge-preview"
+                  dangerouslySetInnerHTML={{ __html: previewHtml }}
+                />
+              ) : (
+                <textarea
+                  ref={editorRef}
+                  className="ws-editor"
+                  data-testid="knowledge-editor"
+                  aria-label="编辑文档内容"
+                  value={draft}
+                  spellCheck={false}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    setSaveState(event.target.value === openDocument.content ? 'idle' : 'dirty');
+                  }}
+                  onKeyDown={(event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+                      event.preventDefault();
+                      void saveDocument();
+                    }
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      cancelEditing();
+                    }
+                  }}
+                />
+              )
+            ) : (
+              <div
+                ref={docBodyRef}
+                className="ws-reader__content"
+                onClick={docLinks.openFromEvent}
+                dangerouslySetInnerHTML={{ __html: openDocument.content_html }}
+              />
+            )}
             {docLinks.node}
+            {!editing && openDocument.frontmatter_present && openDocument.frontmatter.length > 0 && (
+              <section
+                className="ws-frontmatter"
+                data-testid="knowledge-frontmatter"
+                aria-label="文档元数据"
+              >
+                <h4>文档元数据</h4>
+                <p className="ws-project__meta">
+                  只编辑 name / description / tags 的标量值；其他键与复杂结构请用「编辑」改源码。
+                </p>
+                <div className="ws-frontmatter__grid">
+                  {openDocument.frontmatter.map((field) => (
+                    <label key={field.key} className="ws-frontmatter__field">
+                      <span>{field.key}</span>
+                      <input
+                        value={frontmatterDraft[field.key] ?? field.value}
+                        aria-label={`元数据 ${field.key}`}
+                        disabled={!field.editable || !openDocument.editable || savingMeta}
+                        onChange={(event) => {
+                          setFrontmatterDraft((current) => ({
+                            ...current,
+                            [field.key]: event.target.value,
+                          }));
+                          setMetaStatus(null);
+                        }}
+                      />
+                      {!field.editable && <small>{field.read_only_reason}</small>}
+                    </label>
+                  ))}
+                </div>
+                <div className="ws-frontmatter__actions">
+                  <button
+                    type="button"
+                    className="button-primary"
+                    disabled={!metaDirty || savingMeta || !openDocument.editable}
+                    onClick={() => void saveFrontmatter()}
+                  >
+                    保存元数据
+                  </button>
+                  <span role="status" aria-live="polite">
+                    {savingMeta ? '保存中…' : (metaStatus ?? '')}
+                  </span>
+                </div>
+              </section>
+            )}
+            {historyOpen && (
+              <section className="ws-history" data-testid="knowledge-history" aria-label="版本历史">
+                <h4>版本历史</h4>
+                {historyEntries === null ? (
+                  <p className="ai-empty">加载中…</p>
+                ) : historyEntries.length === 0 ? (
+                  <p className="ai-empty">还没有还原点。</p>
+                ) : (
+                  <ul className="ws-history__list">
+                    {historyEntries
+                      .slice()
+                      .reverse()
+                      .map((entry) => (
+                        <li key={entry.version} className="ws-history__entry">
+                          <button
+                            type="button"
+                            className="ws-history__pick"
+                            onClick={() => void showVersion(entry.version)}
+                          >
+                            <strong>v{entry.version}</strong>
+                            <span>{new Date(entry.at).toLocaleString()}</span>
+                            <span className="ws-project__meta">
+                              {entry.op === 'knowledge-restore' ? '恢复前' : '保存前'} · {entry.bytes} 字节
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ws-tool"
+                            onClick={() => void restoreVersion(entry.version)}
+                          >
+                            恢复
+                          </button>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+                {historyDiff && (
+                  <div className="ws-diff" data-testid="knowledge-diff">
+                    {historyDiff.hunks.map((hunk, index) => (
+                      <div key={index} className={`ws-diff__row ws-diff__row--${hunk.kind}`}>
+                        <span className="ws-diff__line">{hunk.left_line ?? ''}</span>
+                        <span className="ws-diff__line">{hunk.right_line ?? ''}</span>
+                        <code>{hunk.text}</code>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
           </article>
         )}
       </div>

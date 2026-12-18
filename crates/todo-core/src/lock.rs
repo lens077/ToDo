@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -98,34 +98,47 @@ impl LockedWriter {
     }
 
     pub fn lock(&self) -> Result<FileLockGuard> {
-        let lock_path = lock_path(&self.path);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|source| io_error(&lock_path, source))?;
-        let started = Instant::now();
-        loop {
-            match file.try_lock_exclusive() {
-                Ok(()) => {
-                    return Ok(FileLockGuard {
-                        file,
-                        path: lock_path,
-                    })
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if started.elapsed() >= self.timeout {
-                        return Err(Error::LockTimeout {
-                            path: lock_path,
-                            timeout_ms: self.timeout.as_millis().min(u64::MAX as u128) as u64,
-                        });
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(source) => return Err(io_error(&lock_path, source)),
+        lock_at(lock_path(&self.path), self.timeout)
+    }
+}
+
+/// Acquires an exclusive advisory lock on `lock_path`, waiting up to `timeout`.
+///
+/// Callers that must not write a sidecar next to the guarded file (knowledge
+/// documents may live in shared skill directories) choose the lock location.
+pub fn lock_at(lock_path: impl AsRef<Path>, timeout: Duration) -> Result<FileLockGuard> {
+    let lock_path = lock_path.as_ref().to_path_buf();
+    if let Some(parent) = lock_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|source| io_error(&lock_path, source))?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock_exclusive() {
+            Ok(()) => {
+                return Ok(FileLockGuard {
+                    file,
+                    path: lock_path,
+                })
             }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if started.elapsed() >= timeout {
+                    return Err(Error::LockTimeout {
+                        path: lock_path,
+                        timeout_ms: timeout.as_millis().min(u64::MAX as u128) as u64,
+                    });
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(source) => return Err(io_error(&lock_path, source)),
         }
     }
 }

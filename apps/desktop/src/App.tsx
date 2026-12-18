@@ -21,6 +21,7 @@ import { ProviderSettings } from './components/ProviderSettings';
 import { ReviewView } from './components/ReviewView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar, navItems, type MainView } from './components/Sidebar';
+import { confirmDiscardKnowledgeChanges } from './lib/knowledge';
 import { WorkspaceView } from './components/WorkspaceView';
 import { OverviewView } from './components/OverviewView';
 import { StatusBanner } from './components/StatusBanner';
@@ -622,7 +623,10 @@ export function App() {
       {settingsOpen && (
         <SettingsDialog
           activeView={activeView}
-          onChangeView={setActiveView}
+          onChangeView={(view) => {
+            if (view !== 'workspaces' && !confirmDiscardKnowledgeChanges()) return;
+            setActiveView(view);
+          }}
           initialSection={settingsSection}
           onClose={() => setSettingsOpen(false)}
           onOpenProviderSettings={() => {

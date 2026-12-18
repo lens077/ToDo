@@ -12,6 +12,8 @@ mod history;
 mod id;
 mod intelligence;
 mod knowledge;
+mod knowledge_edit;
+mod knowledge_frontmatter;
 mod llm;
 mod lock;
 mod model;
@@ -77,6 +79,10 @@ pub use intelligence::{
 pub use knowledge::{
     render_markdown, KnowledgeDocument, KnowledgeDocumentContent, KnowledgeScanReport,
     KnowledgeSearchHit, LOGICAL_TYPES,
+};
+pub use knowledge_edit::{KnowledgeHistoryEntry, KnowledgeSaveResult, KNOWLEDGE_HISTORY_KEEP};
+pub use knowledge_frontmatter::{
+    KnowledgeFrontmatterEdit, KnowledgeFrontmatterField, KNOWN_KEYS as KNOWLEDGE_FRONTMATTER_KEYS,
 };
 pub use llm::{LlmConfig, LlmProvider, LlmSemanticReconciler};
 pub use lock::{FileLockGuard, LockedWriter};

@@ -1,11 +1,13 @@
 //! Project knowledge: discover existing Markdown, suggest a logical type,
 //! let the user confirm the mapping, and render a safe reading view.
 //!
-//! Boundaries (blueprint §4): existing documents are indexed in place — never
-//! moved, rewritten, or renamed. The index stores metadata + content hash so
-//! unchanged files skip re-parsing and deleted files keep a tombstone. The
-//! reading view is rebuilt from the file on every read, so the HTML is always
-//! a disposable projection of the Markdown source.
+//! Boundaries (blueprint §4, revised by `DECISIONS.md` 决策⑫): the app never
+//! implicitly rewrites a knowledge document. Discovery, indexing, and search
+//! only read. A single file is written only when the user issues an explicit
+//! save (`knowledge_edit`), which replaces the text the user changed, never
+//! formats or moves the file, and leaves a restore point. The reading view is
+//! rebuilt from the file on every read, so the HTML is always a disposable
+//! projection of the Markdown source.
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -15,13 +17,16 @@ use std::{
 };
 
 use pulldown_cmark::{html, Options, Parser};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::{reading::sanitize_html, Error, Result, WorkspaceStore};
+use crate::{
+    error::io_error, knowledge_frontmatter::KnowledgeFrontmatterField, reading::sanitize_html,
+    Error, Result, WorkspaceStore,
+};
 
 const MAX_SCAN_FILES: usize = 2000;
-const MAX_SCAN_FILE_BYTES: u64 = 512 * 1024;
+pub(crate) const MAX_SCAN_FILE_BYTES: u64 = 512 * 1024;
 /// Directories that are never knowledge: build output, VCS internals, and
 /// app-private state.
 const SKIP_DIRS: &[&str] = &[
@@ -90,6 +95,22 @@ pub struct KnowledgeDocumentContent {
     pub document: KnowledgeDocument,
     /// Sanitized HTML rendered fresh from the file. Never persisted.
     pub content_html: String,
+    /// File text as stored (line endings preserved, BOM removed). This is the
+    /// editor buffer's source; the save path round-trips it byte for byte.
+    pub content: String,
+    /// CAS token: hash of the bytes read from disk (BOM included).
+    pub base_hash: String,
+    /// `lf`, `crlf`, or `mixed`. Mixed files are never editable in v1.
+    pub line_ending: String,
+    pub bom: bool,
+    pub editable: bool,
+    /// Why editing is refused; `None` when `editable`.
+    pub read_only_reason: Option<String>,
+    /// Whether the file starts with a YAML frontmatter block.
+    pub frontmatter_present: bool,
+    /// Known scalar frontmatter keys, in source order. Non-scalars are listed
+    /// as read-only so the UI can explain why the form does not edit them.
+    pub frontmatter: Vec<KnowledgeFrontmatterField>,
 }
 
 impl WorkspaceStore {
@@ -243,31 +264,47 @@ impl WorkspaceStore {
 
     /// Renders the document from its file on disk. The file is the source of
     /// truth: nothing cached can drift from what the user edits externally.
+    ///
+    /// The returned `content` / `base_hash` / `line_ending` / `bom` triple is
+    /// the contract the save path validates against. A document that cannot be
+    /// edited safely (mixed line endings, tombstone, oversized) is still
+    /// readable but reports `editable = false` and the reason.
     pub fn knowledge_read(&self, document_id: &str) -> Result<KnowledgeDocumentContent> {
         let connection = self.connect()?;
-        let (project_id, relative_path) = connection
-            .query_row(
-                "SELECT project_id, relative_path FROM knowledge_documents WHERE id = ?1",
-                params![document_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| Error::WorkspaceInvalid(format!("文档不存在: {document_id}")))?;
-        let root = self.project_root(&connection, &project_id)?;
-        let path = root.join(&relative_path);
-        let content = fs::read_to_string(&path).map_err(|source| Error::Io { path, source })?;
-        let document = connection
-            .query_row(
-                "SELECT id, project_id, relative_path, logical_type, title, classification_source,
-                        modified_at, indexed_at, tombstone
-                 FROM knowledge_documents WHERE id = ?1",
-                params![document_id],
-                document_from_row,
-            )
-            .map_err(Error::from)?;
+        let document = document_from_id(&connection, document_id)?;
+        let root = self.project_root(&connection, &document.project_id)?;
+        let path = resolve_document_path(&root, &document.relative_path)?;
+        let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+        if bytes.len() as u64 > MAX_SCAN_FILE_BYTES {
+            return Err(Error::KnowledgeTooLarge {
+                limit: MAX_SCAN_FILE_BYTES,
+            });
+        }
+        let source = String::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
+        let format = TextFormat::detect(&source);
+        let base_hash = content_hash(&source);
+        let mut read_only_reason = None;
+        if document.tombstone {
+            read_only_reason = Some("文件已删除".to_string());
+        } else if format.line_ending == "mixed" {
+            read_only_reason = Some("混合行尾（v1 仅支持纯 LF 或纯 CRLF）".to_string());
+        }
+        let content = source
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&source)
+            .to_string();
+        let (frontmatter_present, frontmatter) = crate::knowledge_frontmatter::parse(&source);
         Ok(KnowledgeDocumentContent {
             document,
-            content_html: render_markdown(&content),
+            content_html: render_markdown(crate::knowledge_frontmatter::strip_block(&source)),
+            content,
+            base_hash,
+            line_ending: format.line_ending.to_string(),
+            bom: format.bom,
+            editable: read_only_reason.is_none(),
+            read_only_reason,
+            frontmatter_present,
+            frontmatter,
         })
     }
 
@@ -314,7 +351,7 @@ impl WorkspaceStore {
             .map_err(Error::from)
     }
 
-    fn project_root(
+    pub(crate) fn project_root(
         &self,
         connection: &rusqlite::Connection,
         project_id: &str,
@@ -403,7 +440,7 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-fn cjk_spaced(text: &str) -> String {
+pub(crate) fn cjk_spaced(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     let mut previous_cjk = false;
     for ch in text.chars() {
@@ -438,7 +475,7 @@ fn cjk_despace(text: &str) -> String {
 
 /// Rule-based suggestion from file/dir names and content shape. Returns
 /// (logical_type, title).
-fn suggest_type(relative_path: &str, content: &str) -> (String, String) {
+pub(crate) fn suggest_type(relative_path: &str, content: &str) -> (String, String) {
     let lower = relative_path.to_lowercase();
     let file_name = lower.rsplit('/').next().unwrap_or(&lower);
     let stem = file_name
@@ -490,7 +527,7 @@ fn suggest_type(relative_path: &str, content: &str) -> (String, String) {
     (kind, title)
 }
 
-fn content_hash(content: &str) -> String {
+pub(crate) fn content_hash(content: &str) -> String {
     let mut hasher = DefaultHasher::new();
     content.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -508,7 +545,113 @@ pub fn render_markdown(markdown: &str) -> String {
     sanitize_html(&html)
 }
 
-fn document_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeDocument> {
+pub(crate) fn document_from_id(
+    connection: &rusqlite::Connection,
+    document_id: &str,
+) -> Result<KnowledgeDocument> {
+    use rusqlite::OptionalExtension;
+    connection
+        .query_row(
+            "SELECT id, project_id, relative_path, logical_type, title, classification_source,
+                    modified_at, indexed_at, tombstone
+             FROM knowledge_documents WHERE id = ?1",
+            params![document_id],
+            document_from_row,
+        )
+        .optional()?
+        .ok_or_else(|| Error::KnowledgeNotFound(document_id.to_string()))
+}
+
+/// Line-ending style and BOM of a document on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextFormat {
+    pub bom: bool,
+    /// `lf`, `crlf`, or `mixed`.
+    pub line_ending: &'static str,
+}
+
+impl TextFormat {
+    pub(crate) fn detect(text: &str) -> Self {
+        let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let crlf = body.matches("\r\n").count();
+        let carriage_returns = body.matches('\r').count();
+        let line_feeds = body.matches('\n').count();
+        let lone_cr = carriage_returns - crlf;
+        let lone_lf = line_feeds - crlf;
+        let line_ending = if lone_cr > 0 || (crlf > 0 && lone_lf > 0) {
+            "mixed"
+        } else if crlf > 0 {
+            "crlf"
+        } else {
+            "lf"
+        };
+        Self {
+            bom: text.starts_with('\u{feff}'),
+            line_ending,
+        }
+    }
+
+    /// Restores the editor's LF text to the file's original shape. The editor
+    /// never sees a BOM, so one is re-added here when the file had it.
+    pub(crate) fn apply(&self, content: &str) -> String {
+        // Only a file that actually carried a BOM gets one stripped/re-added.
+        // U+FEFF typed at the start of a BOM-less file is user text and must
+        // survive the round trip.
+        let body = if self.bom {
+            content.strip_prefix('\u{feff}').unwrap_or(content)
+        } else {
+            content
+        };
+        let unified = body.replace("\r\n", "\n").replace('\r', "\n");
+        let converted = if self.line_ending == "crlf" {
+            unified.replace('\n', "\r\n")
+        } else {
+            unified
+        };
+        if self.bom {
+            format!("\u{feff}{converted}")
+        } else {
+            converted
+        }
+    }
+}
+
+/// Resolves `relative_path` under the project root, refusing escapes and
+/// symlinked targets. Existing files are canonicalized; a missing file maps to
+/// the plain joined path so the caller's read reports the I/O error.
+pub(crate) fn resolve_document_path(
+    root: &Path,
+    relative_path: &str,
+) -> Result<std::path::PathBuf> {
+    let relative = Path::new(relative_path);
+    if relative_path.is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(Error::KnowledgeReadOnly("路径越界".to_string()));
+    }
+    let root = fs::canonicalize(root).map_err(|source| io_error(root, source))?;
+    let target = root.join(relative);
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(Error::KnowledgeReadOnly(
+                "符号链接文件不支持编辑".to_string(),
+            ));
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(target),
+        Err(source) => return Err(io_error(&target, source)),
+    }
+    let canonical = fs::canonicalize(&target).map_err(|source| io_error(&target, source))?;
+    if !canonical.starts_with(&root) {
+        return Err(Error::KnowledgeReadOnly("路径越界".to_string()));
+    }
+    Ok(canonical)
+}
+
+pub(crate) fn document_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeDocument> {
     Ok(KnowledgeDocument {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -522,7 +665,7 @@ fn document_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeDocum
     })
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

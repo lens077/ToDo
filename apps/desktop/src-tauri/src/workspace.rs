@@ -3,6 +3,7 @@
 //! Opening a project by registry ID lives in `lib.rs` because it needs the
 //! watcher and preferences plumbing of `AppState`.
 
+use serde::Serialize;
 use tauri::State;
 use todo_core::{
     AddedProject, EnvironmentProfile, ProjectProfile, WorkspaceStore, WorkspaceSummary,
@@ -248,6 +249,127 @@ pub fn knowledge_search(
         .store()?
         .knowledge_search(&project_id, &query)
         .map_err(|error| error.to_string())
+}
+
+// ── Knowledge editing (docs/knowledge-editing-spec.md) ───────────────────────
+
+/// Structured write failures: the UI branches on `kind` instead of parsing a
+/// human-readable string. `conflict` / `read_only` / `locked` / `too_large`
+/// are expected outcomes, not generic errors.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KnowledgeWriteError {
+    Conflict { message: String },
+    ReadOnly { message: String, reason: String },
+    TooLarge { message: String, limit: u64 },
+    InvalidUtf8 { message: String },
+    Locked { message: String },
+    NotFound { message: String },
+    Io { message: String },
+}
+
+impl From<todo_core::Error> for KnowledgeWriteError {
+    fn from(error: todo_core::Error) -> Self {
+        use todo_core::Error as Core;
+        match error {
+            Core::ConcurrentModification => Self::Conflict {
+                message: "文件已在外部修改，保存被拒绝。".to_string(),
+            },
+            Core::KnowledgeReadOnly(reason) => Self::ReadOnly {
+                message: reason.clone(),
+                reason,
+            },
+            Core::KnowledgeTooLarge { limit } => Self::TooLarge {
+                message: format!("文档超过 {} KiB，无法保存。", limit / 1024),
+                limit,
+            },
+            Core::InvalidUtf8 => Self::InvalidUtf8 {
+                message: "文件不是有效的 UTF-8 文本，无法保存。".to_string(),
+            },
+            Core::LockTimeout { .. } => Self::Locked {
+                message: "另一个写入正在进行，请稍后重试。".to_string(),
+            },
+            Core::KnowledgeNotFound(_) => Self::NotFound {
+                message: "文档不存在或已从索引移除。".to_string(),
+            },
+            other => Self::Io {
+                message: other.to_string(),
+            },
+        }
+    }
+}
+
+#[tauri::command]
+pub fn knowledge_save(
+    state: State<'_, WorkspaceState>,
+    document_id: String,
+    base_hash: String,
+    content: String,
+) -> Result<todo_core::KnowledgeSaveResult, KnowledgeWriteError> {
+    let store = state
+        .store()
+        .map_err(|message| KnowledgeWriteError::Io { message })?;
+    store
+        .knowledge_save(&document_id, &base_hash, &content)
+        .map_err(KnowledgeWriteError::from)
+}
+
+#[tauri::command]
+pub fn knowledge_save_frontmatter(
+    state: State<'_, WorkspaceState>,
+    document_id: String,
+    base_hash: String,
+    fields: Vec<todo_core::KnowledgeFrontmatterEdit>,
+) -> Result<todo_core::KnowledgeSaveResult, KnowledgeWriteError> {
+    let store = state
+        .store()
+        .map_err(|message| KnowledgeWriteError::Io { message })?;
+    store
+        .knowledge_save_frontmatter(&document_id, &base_hash, &fields)
+        .map_err(KnowledgeWriteError::from)
+}
+
+#[tauri::command]
+pub fn knowledge_preview(content: String) -> String {
+    todo_core::render_markdown(&content)
+}
+
+#[tauri::command]
+pub fn knowledge_history(
+    state: State<'_, WorkspaceState>,
+    document_id: String,
+) -> Result<Vec<todo_core::KnowledgeHistoryEntry>, String> {
+    state
+        .store()?
+        .knowledge_history(&document_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn knowledge_history_diff(
+    state: State<'_, WorkspaceState>,
+    document_id: String,
+    version: u64,
+) -> Result<todo_core::TextDiff, String> {
+    state
+        .store()?
+        .knowledge_history_diff(&document_id, version)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn knowledge_restore(
+    state: State<'_, WorkspaceState>,
+    document_id: String,
+    version: u64,
+    base_hash: String,
+) -> Result<todo_core::KnowledgeSaveResult, KnowledgeWriteError> {
+    let store = state
+        .store()
+        .map_err(|message| KnowledgeWriteError::Io { message })?;
+    store
+        .knowledge_restore(&document_id, version, &base_hash)
+        .map_err(KnowledgeWriteError::from)
 }
 
 // ── Sessions (Phase 4) ───────────────────────────────────────────────────────

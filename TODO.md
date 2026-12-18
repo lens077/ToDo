@@ -126,6 +126,38 @@ columns:
       ↳ 2026-12-10 完成。①补齐 12/12 核心 bug 覆盖（此前只有 5 个）。新增 tests/discovery_invariants.rs（8 条：发现双门规则、frontmatter 边界穷举、managed⇒全部任务有 id、符号链接不跟随）、tests/ai_ack_invariants.rs（6 条：确认对象只认自己的 digest、宽松解析不绕过门禁、重复 ack 可观测状态稳定、删后 ack 不复活）、desktop_git_scaling.rs +3 条 oracle（warm==cold 每次提交后、HEAD 重写回退全扫、切换文件重置缓存）、lib.rs +7 条 mobile 目录解析。②过程中发现并修复第三个真实缺陷：HEAD 被重写（rebase/amend/--orphan）后，EvidenceCache 返回不可达的旧 commit。根因是 needs_scan 只在「出现未知 id」时扫描——重写后所有 id 都见过，于是从不重扫；且 git log old..new 在 old 不可达时成功返回空、不报错，所以原有的 Err 兜底永不触发。修法：HEAD 变化时用 git merge-base --is-ancestor 显式校验，不再是祖先就清空缓存并从根重扫。③第四个性能瓶颈：project_document 每次快照都新建内存 SQLite 库、建表、插入全部任务、再查出来，只为做一次纯内存字段映射。改为直接复用 task_rows 做内存转换。warm snapshot 1.17ms → 0.60ms；累计从基线 14.567ms 到 0.60ms = 24x。④形式化验证：kani 0.68.0 装好（cargo install 成功，release bundle 因 github HTTPS 不通改用 gh CLI 下载 109MB 完整包）。为 js_unescape 写了 2 个 harness（不丢字符/不膨胀、截断转义原样回写），#[cfg(kani)] 门控，cargo test 不受影响。注：CBMC 对 String 求解极慢，单 harness 需数分钟以上，属工具限制。⑤所有新测试均用「注入原 bug → 必须转红」验证过非空转（发现双门、files 优先、ack 门禁、缓存重写均实测转红）。验证：workspace 653 通过 / 0 失败（+24），clippy -D warnings 绿，verify-quick 44s 绿。 <!--n:hejt47-->
 - [x] 发布搬回本机：移除 CI 自动部署，新增 make site-release（含门禁） <!--t:x0hej2--> #deploy !1
       ↳ 2026-12-10 完成。根因：镜像 73.5MB 从 GitHub runner（境外）推腾讯云 TCR（境内）走跨境链路，同一镜像实测推送 9.0s / 424.9s / >30min 超时，历史 12 次部署 7 success / 3 cancelled / 1 failure（失败率约 36%），3 次 cancelled 全部卡满 timeout-minutes: 30。镜像构建只用 4 秒，卡在 pushing layers。本机到 TCR 建连实测 0.13s，是量级差异。①deploy.yml 移除 push 触发，只留 workflow_dispatch 作应急通道（新增 skip_image 输入）；image job 超时放宽到 45min 只为应急尽量成功。②Makefile 新增 7 个目标：site-release（全流程）、site-release-check（前置门禁）、site-release-gate（仓库门禁）、site-release-build/push/write/mirror/pages。拆开的原因：跨境推送可能耗时数分钟，中途失败应只重跑那一步。③前置门禁四项（失败即退出）：docker+buildx+linux/amd64 容器可运行、已登录 TCR、工作区干净（发布要回写并提交 values-prod）、gitlab remote 存在（ArgoCD 只认 GitLab）。④回写格式 <sha>@sha256:<digest>——只写 sha 会让同 commit 重建的镜像无法被 ArgoCD 识别。⑤文档：DECISIONS 新增决策⑪（含根因数据与门禁清单）、docs/macos-release.md 与 handoff 文档同步改为本机发布。⑥实测：amd64 容器模拟可用（uname -m = x86_64）、amd64 镜像本地构建 1.4s 且 arch=amd64 size=83.7MB、回写 python 逻辑在真实文件上验证通过、site-release-gate 43s 绿、site-release-check 正确拦截未登录 TCR 与脏工作区。未实测真推送（本机无 TCR 凭据），这是唯一无法在此刻验证的环节。验证：verify-quick 40s 绿。 <!--n:x0hej2-->
+- [x] 知识编辑决策：DECISIONS.md 记录「知识文档可写」边界修订与待拍板项（spec §14） <!--t:z2vuzv--> #knowledge #decision !1
+      ↳ DECISIONS.md 决策⑫：把「永不改写」修订为「永不隐式改写」，并拍板还原点位置、空文件、混合行尾、CAS 哈希与符号链接边界。 <!--n:z2vuzv-->
+- [x] M0 内核：knowledge_read 扩展、knowledge_save、结构化错误、项目级还原点、restore/preview（spec §7-§9） <!--t:opfn1t--> #knowledge #core !1
+      ↳ knowledge.rs 读取契约扩展；新增 knowledge_edit.rs：save/restore/history/diff，锁+CAS+项目级还原点+原子替换+索引/FTS 同步；结构化错误。cargo test -p todo-core --test knowledge_edit 14 passed。 <!--n:opfn1t-->
+- [x] M0 测试：tests/knowledge_edit.rs 覆盖 A1–A8 与属性测试（spec §13） <!--t:izbckb--> #knowledge #test !1
+      ↳ tests/knowledge_edit.rs 覆盖 A1–A8、BOM、路径逃逸、历史按路径隔离与 proptest；14 passed。属性测试捕获 BOM 保真缺陷并已修复。 <!--n:izbckb-->
+- [x] M1 桌面契约：Tauri 命令与结构化错误映射 + knowledge.ts mock（save/preview/history/restore） <!--t:t7p5ru--> #knowledge #desktop !2
+      ↳ Tauri knowledge_save/preview/history/history_diff/restore + KnowledgeWriteError(kind)；lib/knowledge.ts 类型与 mock 同契约。 <!--n:t7p5ru-->
+- [x] M1 编辑 UI：编辑器、脏状态、离开保护、冲突横幅、可访问性（spec §6） <!--t:7bpbyw--> #knowledge #desktop !2
+      ↳ ProjectDetailPanel 编辑器、脏状态、文档/项目/窗口离开保护、冲突横幅（重新加载/复制，无强制覆盖）、a11y aria-live；style.css 新增编辑器样式。 <!--n:7bpbyw-->
+- [x] M2 预览与历史 UI：版本列表、diff、恢复（spec §6.4） <!--t:agqa4p--> #knowledge #desktop !2
+      ↳ 历史列表 + 左右 diff + 恢复（CAS 与恢复前还原点）；预览切换。E2E history/preview 全绿。 <!--n:agqa4p-->
+- [x] 验收：Playwright A9–A11、make check-quick、文档与 TODO 回写（spec §12） <!--t:jnyx5l--> #knowledge #test !1
+      ↳ pnpm e2e 196 passed/16 skipped（新增 5 例）；make check-quick 绿 142s；spec/§16、CONTEXT、verification-log 已回写。 <!--n:jnyx5l-->
+- [x] M3 内核：frontmatter 扫描器 + 只替换值区间写回（name/description/tags，其余字节不动） <!--t:msouh5--> #knowledge #core !1
+      ↳ knowledge_frontmatter.rs：顶层标量扫描 + 值区间写回；复用锁/CAS/历史/原子替换/索引管线；历史 op=knowledge-frontmatter；阅读投影剥离 frontmatter。 <!--n:msouh5-->
+- [x] M3 测试：区间保真、引号风格、CRLF/BOM、序列只读、CAS 与属性测试 <!--t:xxqfh0--> #knowledge #test !1
+      ↳ unit 8（含 proptest 区间保真）+ 集成 10（引号/空值+注释/CRLF+BOM/序列只读/CAS/恢复/搜索）；E2E 新增 1 例。 <!--n:xxqfh0-->
+- [x] M3 桌面：元数据表单 UI + mock 契约 + 历史记录（knowledge-frontmatter） <!--t:jwuivf--> #knowledge #desktop !2
+      ↳ ProjectDetailPanel 元数据表单 + 只读提示 + 冲突横幅复用；knowledge.ts mock 同契约；元数据脏状态纳入离开保护。 <!--n:jwuivf-->
+- [x] 自验证：并发保存、索引失败、历史保留与持久化、512KiB 边界、删除文件 <!--t:9wup37--> #knowledge #test !1
+      ↳ 并发 1 赢 3 冲突；索引失败仍落盘并 indexed:false、扫描自愈；103 次保存保留 100 版且跨重开；512 KiB 整可编辑 +1 拒绝；删除文件不复活。 <!--n:9wup37-->
+- [x] 自验证：frontmatter 父目录符号链接、历史 diff、任意文本 proptest 不 panic <!--t:8dhql5--> #knowledge #test !1
+      ↳ 父目录符号链接逃逸拒绝且外部文件不变；frontmatter 历史 diff 方向正确；任意文本 proptest 不 panic、区间合法、当前值编辑 no-op。 <!--n:8dhql5-->
+- [x] 自验证：E2E 元数据离开保护、历史 diff、无 frontmatter 不渲染表单 <!--t:wadjy3--> #knowledge #test !2
+      ↳ E2E 新增元数据脏状态离开保护、历史 diff 行、无 frontmatter 不渲染表单；全套 198 passed。 <!--n:wadjy3-->
+- [x] M4 局部：todo knowledge CLI（scan/list/search/read/save/history/diff/restore/confirm） <!--t:axut20--> #knowledge #cli !1
+      ↳ todo knowledge 9 个子命令；共享 WorkspaceStore/CAS/还原点；项目选择器 ID|path；JSON 信封与退出码沿用 CLI 约定。 <!--n:axut20-->
+- [x] M4 局部测试：CLI CAS 冲突/退出码/frontmatter/restore --yes/项目选择器 <!--t:w6rpie--> #knowledge #test !1
+      ↳ tests/knowledge.rs 3 例：scan/read/save/搜索、陈旧 hash 退出码 5、frontmatter/history/diff/restore 预览与 --yes、confirm、用法错误。 <!--n:w6rpie-->
+- [x] 自验证：YAML 锚点/别名/标签只读 + 真实 ~/.agents/skills 语料往返 <!--t:3b15ut--> #knowledge #test !1
+      ↳ YAML 锚点/别名/标签只读；真实 ~/.agents/skills 只读扫描 672 md / 79 SKILL.md 并完成临时副本 save/restore 逐字节一致。 <!--n:3b15ut-->
 
 ## Doing
 - [ ] 人工验收看板任务写回 TODO.md <!--t:h4m9zc--> #desktop #manual !1 ^3000
