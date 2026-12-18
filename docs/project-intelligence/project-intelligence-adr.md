@@ -51,6 +51,7 @@
 | ADR-040 | Phase 1G 共享 AuditContext + CLI audit 命令族；Session Finish 触发 Session Snapshot；history/GC 读模型 | Confirmed（用户授权推进） | D22 | 1G 入口 |
 | ADR-041 | Phase 1G Desktop/Serve 接入 + 初版 Intelligence UI；UI 只读展示，不审阅/批准提案 | Confirmed（用户授权推进） | D23 | 1G 交付 |
 | ADR-042 | Phase 1G 硬化：Evidence Copy 按 expires_at GC，pinned 不删；`todo audit gc` 同时清理 Snapshot 与 Evidence Copy | Confirmed（用户授权推进） | D24 | 1G 收尾 |
+| ADR-043 | Phase 1G UI e2e：mock bridge 提供固定审计/Standards/Roadmap fixtures，Playwright 覆盖历史/详情/Finding/跑审计/只读无写入 | Confirmed（用户授权推进） | D25 | 1G 验收 |
 
 ## 2. 被否决方案
 
@@ -120,6 +121,7 @@
 | D22 | 1G 所有入口共用 AuditContext；`auto` 只刷新索引、永不建 Snapshot；`incremental` 当前按 full-equivalent 执行但保留 scope；Session Finish 写 Session Snapshot，审计失败不回滚会话 | 入口不统一会产生不同 Finding/退出码；增量优化需要基线，先保证正确性；Session 审计是旁路 | 各入口各自建 Snapshot（历史分裂）；Auto 建快照（噪音/失败面）；会话回滚（用户数据丢失） | context.rs、audit.rs、main.rs | 3 个 e2e + 1 CLI；置信度中高 |
 | D23 | 1G Desktop/Serve 只读展示历史/规则/Finding/Standards/Roadmap；UI 不提供提案批准或写入；GC 只删未引用旧 Snapshot | 先让证据可见、可追溯；批准/写入必须走确认与 LockedRawWriter，1G 不扩大写面 | UI 直接改 roadmap/AGENTS（越权）；GC 删被引用 Snapshot（审计断链） | desktop/lib.rs、serve.rs、IntelligenceView | 1 CLI + 1 Serve + 23 e2e；置信度中高 |
 | D24 | Evidence Copy GC 只删 `expires_at <= now` 且 `pinned=0` 的行；删除写 `retention_log`；Evidence/Finding 保留 | 证据正文是容量风险，审计事实不应消失；pinned 代表用户/审计Run 正在引用 | 删除 pinned/未过期正文（审计断链）；删除 Evidence 行（历史丢失） | history.rs、main.rs | 1 个 e2e；置信度高 |
+| D25 | UI e2e 强制 mock bridge（abort health probe），断言历史/详情/Finding/Standards/Roadmap 与“无批准/写入按钮”；不依赖真实项目或用户库 | 视图是只读展示，测试应证明它没有越权入口；真实后端交互由 CLI/Serve/core 测试覆盖 | 只测编译（漏掉 DOM 行为）；用真实用户数据（不可重复/污染） | IntelligenceView.tsx、intelligence.spec.ts | 3 个 Playwright 用例；置信度高 |
 | D19 | 1E roadmap.yaml 采用 `schema_version: 1` + `workstreams/milestones/todo_mappings/module_evolution`；`deny_unknown_fields`；done milestone 必须有 evidence_refs；proposal 增加 source_path/task_id 支撑 TODO 映射 | 现有仓库无 roadmap 文件，需要可执行契约；显式拒绝未知字段避免静默漂移；完成必须有可验证证据 | 允许未知字段（拼写错误静默）；done 允许无证据（状态造假） | roadmap.rs、data-model §7.5 | 3 个 e2e；置信度高 |
 
 ### D5 具体 deny-list
@@ -144,7 +146,7 @@
 
 ## 6. 待审阅与剩余事项
 
-D1–D8 已接受；D9–D24 为 1A–1G 执行记录：
+D1–D8 已接受；D9–D25 为 1A–1G 执行记录：
 
 - D1–D8：容量、TODO 兼容、VPC001、旧二进制风险、敏感文件、semver、Phase 1 门禁、Finding ID。
 - D9：Phase 1A 核心实现。
@@ -163,6 +165,7 @@ D1–D8 已接受；D9–D24 为 1A–1G 执行记录：
 - D22：1G 共享 AuditContext。
 - D23：1G 只读 UI 与 GC。
 - D24：Evidence Copy GC。
+- D25：UI e2e 只读断言。
 
 剩余事项：
 
@@ -174,6 +177,7 @@ D1–D8 已接受；D9–D24 为 1A–1G 执行记录：
 6. 1G UI 只读；Standards/Review 提案批准、Roadmap 写入、模型编辑仍未接。
 7. completion gate 未接入 Desktop/Serve 的完成动作。
 8. Evidence Copy GC 只按过期/pinned；没有按总容量水位淘汰。
+9. UI e2e 只覆盖 mock bridge；未覆盖 Tauri WebView 与真实 Serve 的 Intelligence 路由。
 
 ## 7. Phase 0 完成检查
 

@@ -179,8 +179,9 @@ Phase 0 不运行任何测试；Phase 1 每子阶段先写失败测试再实现�
 - core e2e：共享 context scope/trigger、Auto 无 Snapshot、GC 引用保护。
 - CLI：`audit --json` 0/6/7、`audit history`、`audit show`、`audit rules` 可脚本化。
 - Serve：`/api/v1/intelligence/standards` 可达且不写 AGENTS.md。
-- Desktop：Tauri commands 编译；初版 IntelligenceView 只读展示；未做 UI e2e。
+- Desktop：Tauri commands 编译；IntelligenceView 由 Playwright mock bridge 覆盖（3 个用例）。
 - CLI/Serve 测试通过 `TODO_INTELLIGENCE_ROOT` 指向临时目录，禁止写真实 `~/.todo/intelligence`。
+- Playwright `intelligence.spec.ts` 强制 mock bridge：断言历史/详情/Finding/Standards/Roadmap 与“无批准/写入按钮”。
 
 ## 5. 契约测试
 

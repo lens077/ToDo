@@ -62,7 +62,7 @@ Phase 顺序按 Q47 修订（`Confirmed`）：
 | Phase 1D | Project Model（Goal/Decision/Module/Dependency/Status/Provenance DAG） | 1C | 已实现 core-only（2026-11-27）；无 UI/自动推断 |
 | Phase 1E | Roadmap（多/零 Workstream、Milestone、模块演进、TODO 映射提案） | 1D | 已实现 core-only（2026-11-27）；只读 roadmap + proposal 表 |
 | Phase 1F | Standards & Alignment（Profile、AGENTS.md/Skills 提案、Prompt/Review） | 1D–1E | 已实现 core-only（2026-11-27）；提案只读、Review 不改 Finding |
-| Phase 1G | UI 与持续验证（全景、差异、模型、路线、规范、历史/触发） | 1C–1F | 已实现 core/CLI/Desktop/Serve + 初版 UI + Evidence GC（2026-11-27）；自动 watcher/完整门禁未接 |
+| Phase 1G | UI 与持续验证（全景、差异、模型、路线、规范、历史/触发） | 1C–1F | 已实现 core/CLI/Desktop/Serve + 初版 UI + Evidence GC + UI e2e（2026-11-27）；自动 watcher/完整门禁未接 |
 
 阶段规则：每一子阶段先提交设计变更说明与影响范围，等待用户批准；完成后报告文件级变更、测试证据、限制与下一步；不得自动跨阶段。
 
@@ -171,8 +171,9 @@ Read → Parse → Preview Diff → Fingerprint → Lock → Revalidate → Back
 - 1E 只读 roadmap.yaml；提案不自动写入权威文件；无 CLI/UI 提案审阅；无模块/任务自动匹配。
 - 1F Standards 提案不写入 AGENTS.md/Skills；Review 解析不修改 Finding。
 - 1G `incremental` 按 full-equivalent 执行；Auto 只拒绝建 Snapshot，未接 watcher；UI 只读，不批准提案/不写 roadmap。
+- UI e2e 只覆盖 mock bridge；Tauri WebView 与真实 Serve Intelligence 路由未做端到端。
 - Evidence Copy GC 仅按过期/pinned；无总容量水位淘汰。
-- e2e 仅覆盖 core 边界；`todo audit`/Desktop/Serve 尚无命令/路由，CLI/UI e2e 尚未建立。
+- e2e 覆盖 core、CLI audit、Serve standards 与 Playwright Intelligence UI（mock bridge）；Tauri WebView/真实 Serve Intelligence 路由未做端到端。
 - `.virgo/backup` 保留时长未定（建议 30 次/90 天；Open）。
 
 ## 5. Phase 1B–1G 迁移要点

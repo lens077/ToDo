@@ -70,6 +70,8 @@ export function IntelligenceView({ projectPath }: IntelligenceViewProps) {
     return <p className="source-unavailable">先打开一个项目，才能查看智能审计。</p>;
   }
 
+  const visibleFindings = selected ? selected.findings : findings;
+
   return (
     <section className="intelligence-view" aria-label="项目智能">
       <header className="intelligence-head">
@@ -147,11 +149,11 @@ export function IntelligenceView({ projectPath }: IntelligenceViewProps) {
 
         <section className="intelligence-panel intelligence-panel--wide">
           <h2>Findings</h2>
-          {findings.length === 0 ? <p className="muted">没有 Finding。</p> : (
+          {visibleFindings.length === 0 ? <p className="muted">没有 Finding。</p> : (
             <table className="intelligence-table">
               <thead><tr><th>规则</th><th>级别</th><th>消息</th><th>位置</th><th>状态</th></tr></thead>
               <tbody>
-                {findings.map((finding) => (
+                {visibleFindings.map((finding) => (
                   <tr key={finding.id}>
                     <td><code>{finding.rule_id}</code></td>
                     <td>{finding.severity}</td>

@@ -357,6 +357,109 @@ let mockMode: MockMode = (() => {
   const requested = new URLSearchParams(window.location.search).get('mock');
   return requested === 'empty' || requested === 'no-project' || requested === 'load-error' ? requested : 'default';
 })();
+const mockAuditFinding: AuditFindingSummary = {
+  id: 'finding_mock_1',
+  rule_id: 'pi.todo.duplicate_ids',
+  severity: 'error',
+  message: '任务 ID `dup001` 出现 2 次',
+  status: 'active',
+  subject_kind: 'task',
+  subject_id: 'dup001',
+  path_rel: 'TODO.md',
+  line_start: 12,
+  line_end: 18,
+  quote: '- [ ] 两个任务共用 ID <!--t:dup001-->',
+  evidence_level: 'supported',
+};
+
+let mockIntelligenceRuns: AuditRunSummary[] = [
+  {
+    id: 'run_mock_1',
+    project_key: 'mock-project',
+    snapshot_id: 'snap_mock_1',
+    ruleset_digest: 'sha256:rules',
+    scope: 'full',
+    trigger: 'manual',
+    started_at: '2026-11-27T09:30:00Z',
+    finished_at: '2026-11-27T09:30:01Z',
+    exit_code: 6,
+    state: 'failed',
+    findings_count: 1,
+    partial_reasons: [],
+  },
+  {
+    id: 'run_mock_0',
+    project_key: 'mock-project',
+    snapshot_id: 'snap_mock_0',
+    ruleset_digest: 'sha256:rules',
+    scope: 'incremental',
+    trigger: 'session',
+    started_at: '2026-11-26T18:00:00Z',
+    finished_at: '2026-11-26T18:00:01Z',
+    exit_code: 7,
+    state: 'partial',
+    findings_count: 0,
+    partial_reasons: ['pi.todo.present: TODO.md missing'],
+  },
+];
+
+const mockIntelligenceFindings: AuditFindingSummary[] = [mockAuditFinding];
+
+const mockIntelligenceStandards: StandardsBundle = {
+  profile: { kind: 'web', detail: 'mock 演示项目', configured: true },
+  agents_md: {
+    target_path: 'AGENTS.md',
+    digest: 'sha256:agents',
+    content: '# Agent Instructions — Project Intelligence Proposal\n\n- 先运行 make check-quick。\n- 证据必须可验证。\n',
+    rationale: '由 mock profile 生成，仅提案',
+  },
+  skills: [{
+    target_path: '.agents/skills/project-intelligence-web/SKILL.md',
+    digest: 'sha256:skill',
+    content: '---\nname: project-intelligence-web\n---\n',
+    rationale: '仅提案',
+  }],
+  acceptance_rules: [
+    { id: 'AC001', title: '仓库快速门禁通过', severity: 'error', rationale: '可重复验证' },
+    { id: 'AC002-web', title: 'Web 构建与可访问性检查', severity: 'warning', rationale: 'Web 交付最小面' },
+  ],
+};
+
+const mockIntelligenceRoadmap: RoadmapSummary = {
+  schema_version: 1,
+  workstreams: [
+    {
+      id: 'ws-intel',
+      title: 'Project Intelligence',
+      status: 'active',
+      milestones: [
+        { id: 'ms-1g', title: 'Phase 1G', status: 'approved' },
+        { id: 'ms-1h', title: 'Phase 1H', status: 'proposed' },
+      ],
+    },
+  ],
+  todo_mappings: [
+    { source_path: 'TODO.md', task_id: 't1001', workstream_id: 'ws-intel', milestone_id: 'ms-1g' },
+  ],
+  module_evolution: [
+    { module_id: 'module-audit', workstream_id: 'ws-intel', state: 'active', notes: '证据链' },
+  ],
+};
+
+function mockRunDetail(run: AuditRunSummary): AuditRunDetail {
+  return {
+    run,
+    report_json: '{}',
+    rule_states: [
+      { rule_id: 'pi.acceptance.profile', rule_version: 1, state: 'executed', complete: true, reads_ok: true, truncated: false, finding_count: 0, partial_reasons: [], error: null },
+      { rule_id: 'pi.contract.valid', rule_version: 1, state: 'executed', complete: true, reads_ok: true, truncated: false, finding_count: 0, partial_reasons: [], error: null },
+      { rule_id: 'pi.todo.present', rule_version: 1, state: 'executed', complete: true, reads_ok: true, truncated: false, finding_count: 0, partial_reasons: [], error: null },
+      { rule_id: 'pi.todo.duplicate_ids', rule_version: 1, state: 'executed', complete: true, reads_ok: true, truncated: false, finding_count: run.findings_count, partial_reasons: [], error: null },
+    ],
+    findings: run.findings_count > 0 ? mockIntelligenceFindings : [],
+  };
+}
+
 const mockColumns: DesktopColumn[] = [
   { id: 'inbox', name: '待梳理', done: false },
   { id: 'doing', name: '正在推进', done: false },
@@ -1202,38 +1305,73 @@ export const desktop = {
 
   async intelligenceAudit(projectPath: string, full = false): Promise<AuditExecution> {
     if (useHttp()) return await api<AuditExecution>(`/intelligence/audit?full=${full}`, { method: 'POST', body: {} });
-    if (!isTauriRuntime()) throw new DesktopBridgeError('演示模式没有审计后端，请使用桌面版或 todo serve。');
+    if (!isTauriRuntime()) {
+      const run: AuditRunSummary = {
+        id: `run_mock_${mockIntelligenceRuns.length + 1}`,
+        project_key: 'mock-project',
+        snapshot_id: `snap_mock_${mockIntelligenceRuns.length + 1}`,
+        ruleset_digest: 'sha256:rules',
+        scope: full ? 'full' : 'incremental',
+        trigger: 'manual',
+        started_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+        exit_code: 6,
+        state: 'failed',
+        findings_count: 1,
+        partial_reasons: [],
+      };
+      mockIntelligenceRuns = [run, ...mockIntelligenceRuns];
+      return {
+        project: { project_key: 'mock-project', name: 'Field Notes', canonical_path: '/Users/demo/field-notes' },
+        snapshot: { id: run.snapshot_id, captured_at: run.started_at, trigger: 'manual', scan_state: 'complete' },
+        outcome: {
+          run_id: run.id,
+          ruleset_digest: run.ruleset_digest,
+          scope: run.scope,
+          trigger: run.trigger,
+          exit_code: run.exit_code ?? 0,
+          state: run.state,
+          findings: mockIntelligenceFindings,
+          rule_states: mockRunDetail(run).rule_states,
+        },
+      };
+    }
     return await call<AuditExecution>('intelligence_audit', { projectPath, full });
   },
 
   async intelligenceHistory(projectPath: string, limit = 20): Promise<AuditRunSummary[]> {
     if (useHttp()) return await api<AuditRunSummary[]>(`/intelligence/history?limit=${limit}`);
-    if (!isTauriRuntime()) return [];
+    if (!isTauriRuntime()) return mockIntelligenceRuns.slice(0, limit);
     return await call<AuditRunSummary[]>('intelligence_history', { projectPath, limit });
   },
 
   async intelligenceShow(runId: string): Promise<AuditRunDetail | null> {
     if (useHttp()) return await api<AuditRunDetail | null>(`/intelligence/runs/${encodeURIComponent(runId)}`);
-    if (!isTauriRuntime()) return null;
+    if (!isTauriRuntime()) {
+      const run = mockIntelligenceRuns.find((candidate) => candidate.id === runId);
+      return run ? mockRunDetail(run) : null;
+    }
     return await call<AuditRunDetail | null>('intelligence_show', { runId });
   },
 
   async intelligenceFindings(projectPath: string, status?: string): Promise<AuditFindingSummary[]> {
     const query = status ? `?status=${encodeURIComponent(status)}` : '';
     if (useHttp()) return await api<AuditFindingSummary[]>(`/intelligence/findings${query}`);
-    if (!isTauriRuntime()) return [];
+    if (!isTauriRuntime()) {
+      return status ? mockIntelligenceFindings.filter((finding) => finding.status === status) : mockIntelligenceFindings;
+    }
     return await call<AuditFindingSummary[]>('intelligence_findings', { projectPath, status: status ?? null });
   },
 
   async intelligenceStandards(projectPath: string): Promise<StandardsBundle> {
     if (useHttp()) return await api<StandardsBundle>('/intelligence/standards');
-    if (!isTauriRuntime()) throw new DesktopBridgeError('演示模式没有 Standards 后端。');
+    if (!isTauriRuntime()) return mockIntelligenceStandards;
     return await call<StandardsBundle>('intelligence_standards', { projectPath });
   },
 
   async intelligenceRoadmap(projectPath: string): Promise<RoadmapSummary | null> {
     if (useHttp()) return await api<RoadmapSummary | null>('/intelligence/roadmap');
-    if (!isTauriRuntime()) return null;
+    if (!isTauriRuntime()) return mockIntelligenceRoadmap;
     return await call<RoadmapSummary | null>('intelligence_roadmap', { projectPath });
   },
 
