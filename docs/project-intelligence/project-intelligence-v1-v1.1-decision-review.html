@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Intelligence v1 → v1.1 决策对照</title>
+<style>
+:root{
+  --bg:#f5f6f8;--paper:#fff;--ink:#20242b;--muted:#68717d;--line:#e6e9ee;
+  --blue:#315efb;--blue-soft:#eef2ff;--green:#18794e;--green-soft:#eaf7f0;
+  --amber:#986000;--amber-soft:#fff5df;--red:#b42318;--red-soft:#fff0ee;
+  --slate:#eef0f3;--shadow:0 12px 34px rgba(25,35,55,.06);--radius:16px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.72 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+a{color:var(--blue);text-decoration:none}
+.wrap{max-width:1120px;margin:auto;padding:34px 24px 80px}
+.hero{background:linear-gradient(135deg,#17233d,#263d68 58%,#3559a7);color:#fff;border-radius:24px;padding:42px 44px;box-shadow:var(--shadow)}
+.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#c6d3f7;font-weight:700}
+h1{font-size:clamp(28px,4vw,42px);line-height:1.2;margin:12px 0}
+.hero p{max-width:800px;color:#e1e8fa;margin:14px 0 0;font-size:16px}
+.hero-meta{display:flex;flex-wrap:wrap;gap:9px;margin-top:24px}
+.pill{display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(255,255,255,.13);color:#fff}
+.notice{margin:22px 0;background:var(--amber-soft);border:1px solid #f1d99f;border-radius:13px;padding:15px 18px;color:#684500}
+.notice strong{display:block;margin-bottom:4px}
+.layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:24px;margin-top:28px;align-items:start}
+nav{position:sticky;top:18px;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:17px;box-shadow:var(--shadow)}
+nav b{display:block;margin-bottom:10px}
+nav a{display:block;padding:7px 9px;border-radius:8px;color:#515b68;font-size:13px}
+nav a:hover{background:var(--blue-soft);color:var(--blue)}
+main{min-width:0}
+section{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:26px 28px;margin-bottom:20px;box-shadow:var(--shadow);scroll-margin-top:20px}
+h2{font-size:23px;line-height:1.3;margin:0 0 14px}
+h3{font-size:17px;margin:22px 0 8px}
+p{margin:8px 0}
+.lead{font-size:16px;color:#424b57}
+.small{font-size:13px;color:var(--muted)}
+.status{display:inline-block;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:800;vertical-align:middle;white-space:nowrap}
+.s-ok{background:var(--green-soft);color:var(--green)}
+.s-change{background:var(--blue-soft);color:var(--blue)}
+.s-pending{background:var(--amber-soft);color:var(--amber)}
+.s-risk{background:var(--red-soft);color:var(--red)}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:18px 0}
+.metric{border:1px solid var(--line);border-radius:12px;padding:16px;background:#fcfcfd}
+.metric strong{display:block;font-size:25px;line-height:1.2}
+.metric span{font-size:12px;color:var(--muted)}
+.table-wrap{overflow-x:auto;margin:14px 0}
+table{width:100%;border-collapse:collapse;min-width:700px;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:12px 11px;text-align:left;vertical-align:top}
+th{background:#f7f8fa;color:#515b68;font-weight:750}
+td:first-child{font-weight:750;white-space:nowrap;width:90px}
+.callout{border-left:3px solid var(--blue);background:#f6f8ff;padding:12px 15px;border-radius:0 9px 9px 0;margin:14px 0}
+.warn{border-left-color:#d18a00;background:#fff9ed}
+.good{border-left-color:#199764;background:#f1faf5}
+ul,ol{padding-left:22px}
+li{margin:5px 0}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+.compare>div{border:1px solid var(--line);border-radius:12px;padding:15px}
+.compare h4{margin:0 0 7px;font-size:14px}
+.old{background:#fafbfc}.new{background:#f5f7ff}
+.tagline{font-size:12px;color:var(--muted);margin-top:4px}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:16px 0}
+.flow span{background:#f0f2f5;padding:8px 11px;border-radius:8px;font-size:13px}
+.flow em{font-style:normal;color:#929aa5}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#f0f2f5;padding:2px 5px;border-radius:5px;font-size:.92em}
+.footer{color:var(--muted);font-size:12px;text-align:center;padding:18px}
+details{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:9px 0}
+summary{cursor:pointer;font-weight:700}
+.check{list-style:none;padding:0}
+.check li{padding-left:26px;position:relative}
+.check li:before{content:"✓";position:absolute;left:2px;color:var(--green);font-weight:900}
+@media(max-width:800px){.layout{grid-template-columns:1fr}nav{position:static}.cards{grid-template-columns:1fr 1fr}.hero{padding:30px 24px}section{padding:21px 18px}}
+@media(max-width:520px){.wrap{padding:16px 12px 48px}.cards{grid-template-columns:1fr}.compare{grid-template-columns:1fr}h2{font-size:20px}}
+@media print{body{background:#fff}.wrap{max-width:none;padding:0}.hero,section,nav{box-shadow:none}nav{display:none}.layout{display:block}.hero{border-radius:0}section{break-inside:avoid;margin:12px 0}.table-wrap{overflow:visible}table{min-width:0;font-size:10px}.pill{border:1px solid #fff}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="hero">
+  <div class="eyebrow">Decision Review · Architecture v1 → v1.1</div>
+  <h1>Project Intelligence<br>最初决策与当前方案对照</h1>
+  <p>这份文档把最初的产品方向、Q21–Q35 的架构决策、Q36–Q47 的技术核对，以及目前建议的最终方案放在一起。重点不是堆技术名词，而是说明：系统准备怎么工作、为什么这样设计、会影响什么，以及哪些事情还没有得到批准。</p>
+  <div class="hero-meta">
+    <span class="pill">只读决策审阅</span><span class="pill">v1 → v1.1</span><span class="pill">不代表实施授权</span>
+  </div>
+</header>
+
+<div class="notice">
+  <strong>先看这个：目前还不是“已批准的最终方案”</strong>
+  技术核对认为整体方向成立，没有必要推翻 v1。但容量上限、TODO 高版本兼容、桌面端编辑范围、历史清理入口等仍需你确认。本文将“建议采用”与“已经确定”分开标记，避免把建议误当成你的决定。
+</div>
+
+<div class="layout">
+<nav>
+  <b>快速目录</b>
+  <a href="#summary">1. 一页看懂变化</a>
+  <a href="#principles">2. 最初的核心原则</a>
+  <a href="#decisions">3. 关键决策逐项对比</a>
+  <a href="#flow">4. 系统最终如何工作</a>
+  <a href="#limits">5. 建议采用的容量与保留策略</a>
+  <a href="#open">6. 仍需你拍板的事项</a>
+  <a href="#phases">7. 阶段与实施边界</a>
+  <a href="#glossary">8. 技术名词白话解释</a>
+</nav>
+
+<main>
+<section id="summary">
+  <h2>1. 一页看懂：到底变了什么？</h2>
+  <p class="lead">一句话：最初的方向没有改变。v1.1 是把“怎么判断、怎么留证据、怎么防止误写、怎么兼容旧项目”补充到可以真正实现和验收的程度。</p>
+  <div class="cards">
+    <div class="metric"><strong>方向不变</strong><span>仍然是项目事实检查、知识整理和路线规划工具</span></div>
+    <div class="metric"><strong>边界更清楚</strong><span>AI 提建议，不自动接管项目权威文件</span></div>
+    <div class="metric"><strong>证据更严格</strong><span>结论必须能追溯到文件、版本和实际内容</span></div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>方面</th><th>最初 v1 的方向</th><th>当前 v1.1 补充后</th><th>变化性质</th></tr></thead>
+    <tbody>
+      <tr><td>产品定位</td><td>检查代码、文档、任务和项目事实；辅助规划。</td><td>不变。继续复用 CLI 和外部 Agent，不新建 Agent Runtime。</td><td><span class="status s-ok">保持不变</span></td></tr>
+      <tr><td>事实来源</td><td>项目级事实放项目文件；机器个人信息放本地。</td><td>进一步明确 TODO、Roadmap、Acceptance、Registry、Snapshot 各自负责什么。</td><td><span class="status s-change">细化职责</span></td></tr>
+      <tr><td>审计结果</td><td>形成 Finding 和 Audit 结果。</td><td>增加规则执行状态、证据校验、生命周期和规则版本快照。</td><td><span class="status s-change">补齐机制</span></td></tr>
+      <tr><td>任务完成门禁</td><td>Observe / Guided / Enforced 分级。</td><td>明确审计退出码与“能否完成任务”是两套判断；保留现有门禁。</td><td><span class="status s-change">消除歧义</span></td></tr>
+      <tr><td>文件写入</td><td>Agent 默认只读、提出提案，人工确认后修改。</td><td>增加通用安全写入器、跨进程指纹、备份、恢复和写后验证。</td><td><span class="status s-change">工程化</span></td></tr>
+      <tr><td>历史证据</td><td>Snapshot/Audit 本地保存，可导出，不自动提交项目仓库。</td><td>明确输入清单、摘要算法、保留规则和过期后的重新验证。</td><td><span class="status s-change">补齐定义</span></td></tr>
+      <tr><td>兼容性</td><td>Acceptance 独立文件，不升级 Contract v2 或 workspace 数据库 v4。</td><td>增加工具版本要求、未知规则处理、旧二进制风险说明。</td><td><span class="status s-change">补齐边界</span></td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout good"><b>最重要的判断：</b>这不是要把 Virgo 变成一个会自行操作项目的 AI Agent。它仍然是一个“项目事实与决策管理层”：读取项目、整理证据、发现问题、形成计划；真正修改权威内容时，必须经过用户确认。</div>
+</section>
+
+<section id="principles">
+  <h2>2. 最初确定的核心原则</h2>
+  <p>这些是整个方案的根基。v1.1 没有推翻它们，反而增加了技术保护措施。</p>
+  <h3>2.1 谁说了算？</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>内容</th><th>谁是权威来源</th><th>白话解释</th></tr></thead>
+    <tbody>
+      <tr><td>任务状态</td><td><code>TODO.md</code></td><td>任务有没有完成，以任务文件为准。数据库里的列表只是显示用的副本。</td></tr>
+      <tr><td>项目身份与配置</td><td>项目内的 <code>.virgo/project.yaml</code> 等项目文件</td><td>跟着项目走，换电脑或换工作区仍然能识别项目。</td></tr>
+      <tr><td>本机项目注册</td><td>用户级 <code>workspace.sqlite</code></td><td>记录这台电脑上有哪些项目、项目放在哪里等个人环境信息。</td></tr>
+      <tr><td>扫描和审计历史</td><td>本机独立 Intelligence 存储</td><td>保存扫描结果和证据，不把大量机器生成数据塞进项目仓库。</td></tr>
+      <tr><td>代码事实</td><td>代码与 Git 内容</td><td>代码说明“现在实际上怎么实现”，但不能自动证明“当初为什么这样设计”。</td></tr>
+      <tr><td>需求与决策</td><td>经过确认的需求、决策记录</td><td>说明“项目原本打算做什么”，不能拿代码现状替代产品意图。</td></tr>
+      <tr><td>验证事实</td><td>测试、CI、可复现的检查结果</td><td>说明某件事有没有被验证过，不等于所有场景都正确。</td></tr>
+    </tbody>
+  </table></div>
+  <h3>2.2 AI 可以做什么，不能做什么？</h3>
+  <div class="compare">
+    <div class="old"><h4>允许做</h4><ul><li>读取代码、文档、任务和 Git 记录。</li><li>对比设计与实现是否一致。</li><li>生成项目全景、风险清单和路线提案。</li><li>生成修改建议和 Diff。</li></ul></div>
+    <div class="new"><h4>必须经过确认</h4><ul><li>修改 TODO、Acceptance、Roadmap 等权威文件。</li><li>改变任务状态或项目决策。</li><li>将审计结论标记为已解决。</li><li>把 AI 推断写成确定的项目事实。</li></ul></div>
+  </div>
+  <p class="small">说明：本地派生数据（例如扫描索引、Snapshot、AuditRun）可以按已批准规则自动保存；这不等于允许自动修改项目权威文件。</p>
+  <h3>2.3 仍然坚持的产品边界</h3>
+  <ul class="check">
+    <li>不新增 Agent Runtime，不把外部 Agent 变成 Virgo 内部执行引擎。</li>
+    <li>不新增 MCP 作为项目智能模块的必要依赖。</li>
+    <li>继续使用现有 CLI、Session、Agent 对齐协议和 AI Feed 能力。</li>
+    <li>主线、支线是规划视图，不要求所有项目都必须有主线；底层允许依赖关系形成 DAG。</li>
+    <li>不为了新功能顺手重构无关模块。</li>
+  </ul>
+</section>
+
+<section id="decisions">
+  <h2>3. 关键决策逐项对比</h2>
+  <p class="small">“最初”指 v1 方向与 Q21–Q35 已形成的决策；“当前”指 Q36–Q47 技术核对及建议补充。标记为“待确认”的内容不能视为已批准。</p>
+
+  <h3>3.1 审计模式、退出码与任务门禁</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>Observe 只报告；Guided 给修复建议；Enforced 阻止违反规则的完成操作。VPC001 永不降级。</p></div>
+    <div class="new"><h4>当前补充</h4><p>把“审计有没有问题”和“任务能不能完成”分开。审计可以失败或不完整，但不代表所有问题都应该阻止任务完成。</p></div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>场景</th><th>Observe</th><th>Guided</th><th>Enforced</th></tr></thead>
+    <tbody>
+      <tr><td>普通 Audit Finding</td><td>报告，不阻断</td><td>报告并给建议</td><td>按规则严重性和适用范围判断</td></tr>
+      <tr><td>VPC001</td><td>exit 6</td><td>exit 6</td><td>exit 6</td></tr>
+      <tr><td>完成任务时命中门禁</td><td>允许写入</td><td>允许写入并提示</td><td>拒绝写入，exit 6</td></tr>
+      <tr><td>审计无法完整执行</td><td>exit 7</td><td>exit 7</td><td>exit 7</td></tr>
+    </tbody>
+  </table></div>
+  <p><b>白话解释：</b>exit 6 表示“发现了明确阻断问题”；exit 7 表示“这次检查没做完整，不能保证结果”。exit 7 不是通过，也不应该被当成通过。</p>
+  <div class="callout warn"><b>容易混淆的地方：</b>Guided 模式下，审计命令仍可能 exit 6；但用户执行“完成任务”时，Guided 不阻止写入，完成操作可以 exit 0。两个命令做的事情不同，所以退出码不同。</div>
+
+  <h3>3.2 哪些问题可以阻止任务完成？</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>提出独立 Completion Gate，不让所有 Contract Finding 都自动成为门禁。</p></div>
+    <div class="new"><h4>当前补充</h4><p>必须把现有真实门禁登记进白名单，避免新系统上线后反而放松原来的检查。</p></div>
+  </div>
+  <p>建议纳入完成门规则的项目：</p>
+  <ul>
+    <li><code>completion-policy: strict</code>：要求任务完成说明不能缺失。</li>
+    <li>🔗 证据必须指向当前 HEAD 允许的范围，不能引用未来或无效版本。</li>
+    <li>明确配置的测试证据要求。</li>
+    <li>明确配置的任务依赖要求。</li>
+  </ul>
+  <p>文档格式、普通链接、Git 历史完整性等问题，默认只作为审计发现，不自动阻止完成任务。</p>
+  <p><b>白话解释：</b>不是发现任何问题都不让你勾选任务。只有明确写进“完成条件”的规则，才有资格拦截完成操作。</p>
+
+  <h3>3.3 Acceptance 规则文件与版本兼容</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>不升级现有 Contract v2；新增独立的 <code>.virgo/acceptance.yaml</code>，规则优先级为 Preset → Contract → Acceptance → TODO frontmatter。</p></div>
+    <div class="new"><h4>当前补充</h4><p>文件增加 <code>schema_version</code> 和 <code>requires.tool</code>。新工具遇到更高版本时只读、不执行不认识的规则；不能静默忽略。</p></div>
+  </div>
+  <p><b>白话解释：</b>项目规则文件也有“版本”。如果文件是新版本，而当前 Virgo 太旧，就不能假装自己看懂了。应明确告诉用户“当前版本无法完整检查”，而不是给出一个看似通过的结果。</p>
+  <ul>
+    <li>未知字段：给 Warning，并保留原文；不能当成已理解。</li>
+    <li>未知规则或工具版本不满足：审计 exit 7，完成门不得判定通过。</li>
+    <li>版本比较：当前项目没有 semver 依赖。建议先使用受限版本比较（精确版本和 <code>&gt;=</code>），新增依赖另行批准。</li>
+    <li>当前 CLI 版本为 0.1.0；测试规则不能先要求 <code>&gt;=0.2.0</code>，否则测试环境会把自己拒之门外。</li>
+  </ul>
+
+  <h3>3.4 Snapshot：审计时究竟保存什么？</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>Snapshot 和 Audit 默认保存在本机，支持导出，不自动提交到项目仓库。</p></div>
+    <div class="new"><h4>当前补充</h4><p>每次审计要有一份明确的输入清单（Audit Input Manifest），记录哪些文件参与检查、文件是否存在、是否被排除、是否成功读取。</p></div>
+  </div>
+  <p>建议固定关注的项目文件包括：</p>
+  <ul>
+    <li><code>.virgo/project.yaml</code>、<code>.virgo/acceptance.yaml</code>、<code>.virgo/roadmap.yaml</code></li>
+    <li><code>.virgo/sessions/**</code>、<code>TODO.md</code>、<code>TODO.archive.md</code></li>
+    <li>规则通过 <code>reads</code> 声明的其他项目相对路径。</li>
+  </ul>
+  <p><b>白话解释：</b>以后审计报告不能只说“我检查过项目”。它还要能回答：“我当时到底看了哪些文件？哪些没看？有没有文件太大、被忽略或读取失败？”</p>
+  <div class="callout warn">建议：Git 忽略文件默认不纳入，但规则显式声明的 reads 可以要求读取；不过密钥、凭据等敏感文件无论如何都不能复制正文。这个覆盖规则仍需写入正式规范。</div>
+  <p>Manifest 的文件数、总大小、单文件读取上限，以及 <code>content_digest</code> 的规范化算法必须固定，否则不同机器可能对同一输入算出不同结果。</p>
+
+  <h3>3.5 Finding 与 Evidence：如何证明一个问题存在？</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>证据分级：Verified、Supported、Suspected、Inference、Rejected。证据要能追溯文件、行号、引文和 Snapshot。</p></div>
+    <div class="new"><h4>当前补充</h4><p>增加逐字引文校验、文件 SHA-256、Git blob OID、规则快照绑定；Finding 生命周期与证据副本生命周期分离。</p></div>
+  </div>
+  <p><b>白话解释：</b>AI 说“这里有问题”，不能只给一个文件名和行号。它要引用真实存在的内容，并证明引用来自哪一版文件。否则行号可能已经漂移，甚至引用的文件根本不存在。</p>
+  <p>Finding 建议状态：</p>
+  <ul>
+    <li><b>Active：</b>当前仍然存在。</li>
+    <li><b>Stale：</b>证据可能已经过期，需要重新检查。</li>
+    <li><b>Superseded：</b>被新的 Finding 取代，旧记录保留。</li>
+    <li><b>Resolved：</b>通过完整、有效的重新审计证明问题已解决。</li>
+    <li><b>Suppressed：</b>用户接受风险，暂时不再提醒；这不等于问题已经修复。</li>
+  </ul>
+  <p>Evidence Copy 正文建议默认保存 90 天。过期后不自动把 Finding 改成 Resolved；如果当前文件 SHA-256 与原记录一致，可以重新验证。若正文副本过期且无法复验，证据等级应降为 Unverifiable。</p>
+
+  <h3>3.6 规则本身也要留下版本</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>规则要有稳定 ID 和版本；旧 AuditRun 不能因为新规则变化而被重新解释。</p></div>
+    <div class="new"><h4>当前补充</h4><p>使用单一 Ruleset Snapshot 保存某次审计真正使用的规则集合；AuditRun 只引用它，并保存必要摘要。</p></div>
+  </div>
+  <p><b>白话解释：</b>如果今天规则变严格了，不能拿今天的规则去评价半年前的审计结果。每次审计都要记下“当时使用的是哪套规则”。相同规则快照可以按摘要去重，但被审计记录引用的快照不能删除。</p>
+
+  <h3>3.7 安全写入：从“建议修改”到“确认后可靠写入”</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>Agent 默认只读；生成提案和 Diff；用户确认后才改项目权威文件。</p></div>
+    <div class="new"><h4>当前补充</h4><p>新增通用 <code>LockedRawWriter</code>，不再只依赖 TODO 专用写入能力。</p></div>
+  </div>
+  <div class="flow">
+    <span>读取原文件</span><em>→</em><span>解析并生成 Diff</span><em>→</em><span>生成指纹 Token</span><em>→</em><span>用户确认</span><em>→</em><span>重新校验</span><em>→</em><span>备份</span><em>→</em><span>原子写入</span><em>→</em><span>验证</span>
+  </div>
+  <p><b>白话解释：</b>你预览修改后，如果另一个编辑器或 Agent 又改了文件，旧的预览不能直接覆盖新内容。写入前必须重新确认文件还是原来那一版。写失败要恢复原始字节，并且不能留下伪造的 History 成功记录。</p>
+  <p>备份目录、备份清单、恢复命令以及 Git 忽略规则都要定义。不能把备份文件意外提交到项目仓库。</p>
+
+  <h3>3.8 外部 Agent 审计协议</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>继续让外部 Agent 执行分析；Virgo 不内置模型运行时。</p></div>
+    <div class="new"><h4>当前补充</h4><p>通过 <code>todo audit prompt</code> 输出任务说明，通过 <code>todo audit review</code> 接收外部 Agent 的结果，再由本地程序核验。</p></div>
+  </div>
+  <p><b>白话解释：</b>外部 Agent 可以帮忙读代码、提出判断，但不能自己给自己的结论盖章。Virgo 必须重新检查它引用的文件、行号、原文和版本。如果文件已经变化，结论就要降级或标记过期。</p>
+  <p>协议建议使用 <code>todo.audit.prompt.v1</code> 与 <code>todo.audit.review.v1</code>，限制 Review 文件大小，并绑定本次 AuditRun 的 Snapshot 和 Ruleset。</p>
+
+  <h3>3.9 多个任务文件与归档任务</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>TODO.md 是当前任务事实源；归档内容、Roadmap 映射和历史 Snapshot 各有职责。</p></div>
+    <div class="new"><h4>当前补充</h4><p>Audit 使用统一 AuditContext，项目根目录与任务来源分开定义。建议 Task Sources 放在 acceptance.yaml 中。</p></div>
+  </div>
+  <p><b>白话解释：</b>项目根目录是“审计整个项目从哪里开始”；TODO.md 和 TODO.archive.md 是“任务分别在哪些文件里”。不能把任务文件路径误当成项目根目录。</p>
+  <p>建议默认任务来源为 <code>TODO.md</code> 和 <code>TODO.archive.md</code>。只有 <code>todo audit</code> 使用新的多源审计上下文；<code>todo list</code>、<code>todo next</code> 保持现有行为，避免无意改变老命令。</p>
+  <p>归档任务仍需纳入依赖完成集，否则某个任务依赖已归档任务时，可能永远无法执行。归档、取消归档、ID 冲突和孤儿任务都要有明确规则。</p>
+
+  <h3>3.10 Session、自动扫描和 Snapshot 触发时机</h3>
+  <div class="compare">
+    <div class="old"><h4>最初决策</h4><p>Snapshot 在手动扫描成功、Session Finish、Audit Run 开始时生成；不接入 watcher、提交钩子或定时器。</p></div>
+    <div class="new"><h4>当前补充</h4><p>扫描增加 <code>trigger: manual|auto|session</code>，自动刷新索引不能误触发 Snapshot。Session Finish 必须先成功保存 Session。</p></div>
+  </div>
+  <p><b>白话解释：</b>用户只是打开页面、切换项目，后台自动刷新一下搜索索引，不应该因此制造一份审计快照。只有真正需要留档的操作才生成 Snapshot。</p>
+  <ol>
+    <li>Session Begin 记录开始时的 Git HEAD。</li>
+    <li>Session Finish 读取结束时的 HEAD 和工作区状态。</li>
+    <li>先保存 Session 记录。</li>
+    <li>再生成包含 Session Finish 信息的 Snapshot。</li>
+    <li>如果 Session 保存失败，不生成“成功”的 Snapshot；如果 Snapshot 失败，保留已保存的 Session，并将快照结果标为失败或不完整。</li>
+  </ol>
+</section>
+
+<section id="flow">
+  <h2>4. 建议最终方案：系统实际会怎么工作？</h2>
+  <p class="lead">可以把 Project Intelligence 理解成一个有证据、有历史、有权限边界的项目检查与规划层。</p>
+  <div class="flow">
+    <span>项目文件 / 代码 / Git</span><em>→</em><span>输入清单 Manifest</span><em>→</em><span>Snapshot</span>
+  </div>
+  <div class="flow">
+    <span>Ruleset Snapshot</span><em>→</em><span>逐规则执行</span><em>→</em><span>Finding + Evidence</span>
+  </div>
+  <div class="flow">
+    <span>Audit 结果</span><em>→</em><span>项目全景与风险</span><em>→</em><span>Roadmap / 任务提案</span>
+  </div>
+  <div class="flow">
+    <span>用户审阅 Diff</span><em>→</em><span>确认</span><em>→</em><span>安全写入器</span><em>→</em><span>验证与历史记录</span>
+  </div>
+  <div class="callout good"><b>核心安全原则：</b>扫描和审计可以自动保存本机派生数据；但对项目权威文件的修改必须经过用户确认。审计不完整时，系统必须明确告诉用户“不知道”，不能把未知当成通过。</div>
+  <h3>四种结果不要混为一谈</h3>
+  <table>
+    <thead><tr><th>结果</th><th>它真正代表什么</th><th>不代表什么</th></tr></thead>
+    <tbody>
+      <tr><td>Verified</td><td>引用内容和来源经过本地校验。</td><td>不代表 AI 对问题的解释一定正确。</td></tr>
+      <tr><td>Resolved</td><td>完整重跑证明原问题已解决。</td><td>不代表用户只是选择不再看见它。</td></tr>
+      <tr><td>Suppressed</td><td>用户接受风险或暂时隐藏提醒。</td><td>不代表问题已修复。</td></tr>
+      <tr><td>Exit 7</td><td>本次检查不完整，结果不能作为完整通过依据。</td><td>不代表项目一定有错，也不代表项目通过。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="limits">
+  <h2>5. 建议采用的容量与保留策略</h2>
+  <p>下面这些数字是上一轮提出的工程默认值，尚未得到你的确认。它们用于避免审计无限读取大仓库、无限复制文件或无限增长本地数据库。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>项目</th><th>建议上限 / 期限</th><th>白话解释</th></tr></thead>
+    <tbody>
+      <tr><td>Audit Manifest 文件数</td><td>2,000 个</td><td>一次审计最多纳入 2,000 个输入文件；超过就标记不完整。</td></tr>
+      <tr><td>Manifest 总输入量</td><td>64 MiB</td><td>限制一次审计需要处理的总体数据量。</td></tr>
+      <tr><td>单文件读取</td><td>2 MiB</td><td>单个文件超过限制时，不应假装已完整读取。</td></tr>
+      <tr><td>Review 文件</td><td>1 MiB</td><td>防止外部 Agent 返回过大的审计结果文件。</td></tr>
+      <tr><td>Evidence Copy 单文件</td><td>512 KiB</td><td>单条证据正文副本的大小上限。</td></tr>
+      <tr><td>Evidence Copy 单次总量</td><td>8 MiB</td><td>一次审计最多复制这么多证据正文。</td></tr>
+      <tr><td>Evidence Copy 默认保留</td><td>90 天</td><td>过期可以清理正文，但保留摘要、哈希和 Finding 历史。</td></tr>
+      <tr><td>Snapshot 保留</td><td>50 条或 90 天</td><td>超出数量或期限可清理，但被 AuditRun 引用的 Snapshot 不删除。</td></tr>
+      <tr><td>清理触发</td><td><code>todo audit gc</code></td><td>用户明确执行清理，不后台偷偷删除。</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout warn"><b>重要：</b>达到容量上限时，正确做法是标记 partial / exit 7，并说明哪些输入没有处理；不能静默截断后仍报告“审计通过”。</div>
+  <h3>敏感文件：即使规则要求，也不能随便复制正文</h3>
+  <p>建议默认禁止保存以下文件的证据正文：<code>.env*</code>、<code>.npmrc</code>、<code>.pypirc</code>、<code>.netrc</code>、<code>credentials.*</code>、<code>.ssh/**</code>、私钥、<code>*.pem</code>、<code>*.key</code>、<code>*.p12</code>、<code>*.pfx</code>、<code>*.jks</code>、<code>*.keystore</code>、<code>*.crt</code>，以及识别出的高置信度令牌、密码和连接凭据。</p>
+  <p>可以保留必要元数据，例如路径、文件大小、哈希、排除原因；但不能保存敏感正文。模板文件（如 <code>.env.example</code>）可以采用单独的受限规则。</p>
+</section>
+
+<section id="open">
+  <h2>6. 仍需你拍板的事项</h2>
+  <p>这些不是已经批准的决定。你可以逐项确认，也可以要求调整。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>事项</th><th>当前建议</th><th>为什么要决定</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>容量限制</td><td>Manifest 2,000 文件 / 64 MiB；单文件 2 MiB；Review 1 MiB；Evidence Copy 512 KiB / 8 MiB。</td><td>决定一次审计的资源边界；超过上限必须明确不完整。</td><td><span class="status s-pending">待确认</span></td></tr>
+      <tr><td>TODO 高版本</td><td>建议兼容只读；无法理解的结构不允许写回。</td><td>避免新旧版本互相破坏 TODO 文件，同时解决规范与实现冲突。</td><td><span class="status s-pending">待确认</span></td></tr>
+      <tr><td>Desktop 编辑</td><td>v1 只读展示 Acceptance / Roadmap，不提供编辑入口。</td><td>减少第一版 UI 和写入风险；先通过 CLI + Writer 建立可靠路径。</td><td><span class="status s-pending">待确认</span></td></tr>
+      <tr><td>历史清理</td><td>增加 <code>todo audit gc</code>；不提供 Finding 硬删除。</td><td>让用户控制本地证据空间，同时保护审计可追溯性。</td><td><span class="status s-pending">待确认</span></td></tr>
+      <tr><td>Gitignored 输入</td><td>规则显式 reads 可以覆盖 gitignore；敏感文件仍绝对排除正文。</td><td>某些项目配置可能被忽略但又是规则检查所需。</td><td><span class="status s-pending">需写入规范</span></td></tr>
+      <tr><td>版本比较</td><td>先实现受限比较；新增 semver 依赖需另行批准。</td><td>避免无必要依赖，同时确保版本判断可靠。</td><td><span class="status s-pending">需写入 ADR</span></td></tr>
+      <tr><td>旧二进制风险</td><td>CI 版本断言 + 文档说明；明确旧版本无法识别新字段。</td><td>新版本无法让旧程序自动理解未来格式。</td><td><span class="status s-pending">接受残余风险</span></td></tr>
+    </tbody>
+  </table></div>
+  <h3>建议的决策方式</h3>
+  <p>先确认四个会直接影响产品行为的选项：容量限制、TODO 兼容、Desktop 是否编辑、历史清理入口。其余技术细节可以进入正式规范，作为实现时必须遵守的约束。</p>
+  <div class="callout"><b>注意：</b>确认设计方案不等于授权代码实施。即使批准八份设计文档落盘，也不代表批准 Phase 1 修改代码。</div>
+</section>
+
+<section id="phases">
+  <h2>7. 阶段与实施边界</h2>
+  <p>建议把“写清楚方案”和“开始改代码”分成不同授权。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>阶段</th><th>目标</th><th>产出 / 工作</th><th>当前授权状态</th></tr></thead>
+    <tbody>
+      <tr><td>Phase 0</td><td>冻结设计</td><td>落盘八份正式设计文档：架构、数据模型、规则、证据、审计、迁移、测试、ADR。</td><td><span class="status s-pending">尚未授权</span></td></tr>
+      <tr><td>Phase 1</td><td>工程基础</td><td>例如 LockedRawWriter、Manifest、独立本地存储等基础能力。</td><td><span class="status s-risk">必须单独授权</span></td></tr>
+      <tr><td>后续阶段</td><td>规则、审计、UI 与 Agent 协议</td><td>逐步实现 Acceptance、Completion Gate、Finding、Snapshot、Prompt/Review 等。</td><td><span class="status s-risk">必须单独授权</span></td></tr>
+    </tbody>
+  </table></div>
+  <h3>Phase 0 文档范围</h3>
+  <ol>
+    <li><code>project-intelligence-architecture.md</code></li>
+    <li><code>project-intelligence-data-model.md</code></li>
+    <li><code>project-intelligence-rule-spec.md</code></li>
+    <li><code>project-intelligence-evidence-spec.md</code></li>
+    <li><code>project-intelligence-audit-spec.md</code></li>
+    <li><code>project-intelligence-migration-plan.md</code></li>
+    <li><code>project-intelligence-test-plan.md</code></li>
+    <li><code>project-intelligence-adr.md</code></li>
+  </ol>
+  <h3>即使批准 Phase 0，也明确禁止</h3>
+  <ul>
+    <li>修改业务代码、配置、数据库、<code>TODO.md</code>、<code>project.yaml</code> 等项目权威文件。</li>
+    <li>创建数据库、执行迁移、运行构建、测试或项目二进制。</li>
+    <li>Commit、Push、Deploy。</li>
+    <li>擅自进入 Phase 1 或实现任何新功能。</li>
+  </ul>
+</section>
+
+<section id="glossary">
+  <h2>8. 技术名词白话解释</h2>
+  <details><summary>Finding 是什么？</summary><p>一次检查发现的具体问题，例如“文档说支持 Linux，但代码里没有对应实现”。它不是普通日志，而是有身份、有证据、有状态、可以追踪变化的问题记录。</p></details>
+  <details><summary>Evidence / Evidence Copy 是什么？</summary><p>Evidence 是证明 Finding 的引用信息，例如文件路径、行号、原文、文件哈希。Evidence Copy 是把当时的部分文件内容另存一份，方便以后复核。副本可以过期，但历史结论不能因此自动变成已解决。</p></details>
+  <details><summary>Snapshot 是什么？</summary><p>某个时间点参与审计的项目输入快照。它让系统以后能回答“当时检查的是哪一版项目内容”。它不等于 Git commit，也不意味着把整个项目复制一遍。</p></details>
+  <details><summary>Manifest 是什么？</summary><p>审计输入目录清单。它记录哪些文件被纳入、排除、缺失或读取失败。它相当于审计报告的“检查范围说明书”。</p></details>
+  <details><summary>Ruleset Snapshot 是什么？</summary><p>某次审计实际使用的规则版本存档。以后规则变了，旧审计仍然可以按当时的规则解释。</p></details>
+  <details><summary>Completion Gate 是什么？</summary><p>任务完成前的检查门。只有明确声明“适用于完成操作”的规则，才可以阻止用户把任务标记为完成。</p></details>
+  <details><summary>Exit 6 与 Exit 7 有什么区别？</summary><p>Exit 6：检查发现了明确的阻断问题。Exit 7：检查没有完整执行，结果不够可靠。前者是“发现问题”，后者是“无法确认”。两者都不能被当作成功通过。</p></details>
+  <details><summary>LockedRawWriter 是什么？</summary><p>一个通用、安全的文件写入器。它会先预览修改，再确认原文件没有被别人改过，备份原内容，然后写入、验证；失败时尝试恢复原始字节。</p></details>
+  <details><summary>SHA-256 与 Git blob OID 是什么？</summary><p>它们都是内容指纹。SHA-256 用来判断文件内容是否变化；Git blob OID 用来把证据关联到 Git 对象中的具体内容版本。它们帮助确认“引用的确实是当时那段内容”。</p></details>
+  <details><summary>Partial / Unverifiable 是什么？</summary><p>Partial 表示这次检查只完成了一部分；Unverifiable 表示目前已经无法重新验证某条证据。它们都不是“通过”，也不等于问题已经解决。</p></details>
+</section>
+
+<div class="footer">Project Intelligence · Decision Review · 基于当前对话中提供的 v1、Q21–Q47 决策与只读核对报告整理<br>本文是决策审阅稿，不是代码实施授权，也不替代最终 ADR。</div>
+</main>
+</div>
+</div>
+</body>
+</html>

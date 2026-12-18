@@ -1552,3 +1552,11 @@ file=…/images/<id>/cover.jpg size=843848
 5. **验证（实际命令）**：`cargo test -p todo-core -p todo-cli` 全绿（knowledge_edit 21、knowledge_frontmatter 10+13、CLI 3）；`cargo test -p todo-core --test knowledge_real_corpus -- --ignored` 1 passed；`pnpm e2e` 198 passed / 16 skipped；`make check-quick` 绿（140s）；`todo contract check` ok；`todo lint` no issues。
 6. **未做**：`todo serve` HTTP 写入口、多端同步（spec M4 剩余，需独立鉴权/冲突模型）；稳定哈希迁移；真实桌面窗口关闭手测。
 
+## 2026-12-18 交接前复核与 Project Intelligence 资料归档
+
+1. **归档（`TODO.md` `q21uqf`，未执行重实施）**：`plan/` 六份 → 三个新位置（`tasks/project-intelligence-reimplementation-brief.md`、`docs/project-intelligence/project-intelligence-q21-q30-technical-audit.md`、`docs/project-intelligence/project-intelligence-v1-v1.1-decision-review.html`）+ 三对重复副本；索引 `docs/project-intelligence/README.md`；交接 `docs/handoff-2026-12-18.md`。
+2. **去重**：`cmp` 确认 `decision-review(1)` ≡ `decision-review`、`index(1).html` ≡ `virgo-project-contract-spec/index.html`、`final-agent-execution-plan` ≡ `docs/project-intelligence/` 同名文件；SHA-256 前 12 位：任务书 `7ba60897`、Q21–Q30 `8e0f6c5d`、决策审阅 `c7738b31`、README `97367d76`。
+3. **复核（实际命令）**：`./target/debug/todo lint` → `no issues`（rc 0）；`./target/debug/todo contract check` → `contract ok: ./.virgo/project.yaml (guided)`（rc 0）；`./scripts/verify-quick.sh` → rust（fmt+clippy+test+contract）绿、web（desktop+静态站）绿，63s；`pnpm e2e` → 198 passed / 16 skipped（40.4s）；`pnpm --filter @todo/desktop e2e intelligence.spec.ts knowledge-editing.spec.ts` → 10 passed（4.2s）。
+4. **复核发现（未核实，留给 Step 0）**：`crates/todo-core/src/intelligence/`（15 个文件）随 `8175f80`（2026-11-28）入库，但 `TODO.md` 无对应条目、`verification-log` 无对应记录；`docs/project-intelligence/project-intelligence-adr.md` ADR-030 写「Deferred（未启动）」，同目录 architecture / data-model / migration-plan / test-plan 状态行写「Phase 1A–1G 已实现」，两者矛盾；工作区已有的 `apps/desktop/e2e/intelligence.spec.ts` 与 `git diff`（ADR 增 ADR-043/D25、migration-plan/test-plan 状态更新）属于 Phase 1G UI e2e 的未入库改动，本轮仅验证其 3 例通过，未判断是否应收口。
+5. **依赖升级复核**：工作区 `apps/desktop/package.json` / `Cargo.toml` 已升至 Tauri 2.13.0、vite 8.4.1、Playwright 1.65.2 等（`TODO.md` `e9zhyn` 文本仍写旧版本）；本轮 verify-quick 与 e2e 全绿，未改动该任务条目。
+6. **未入库**：`.dsh/`、`.specify/`（spec-kit 1.4.5 本机脚手架，2026-11-29）保持未跟踪，不随本次提交。

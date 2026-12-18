@@ -16,6 +16,8 @@
 /.idea/
 /.zcode/
 /.workbuddy/
+/.dsh/
+/.specify/
 **/.impeccable/config.local.json
 *.log
 .DS_Store

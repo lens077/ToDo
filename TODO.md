@@ -158,6 +158,8 @@ columns:
       ↳ tests/knowledge.rs 3 例：scan/read/save/搜索、陈旧 hash 退出码 5、frontmatter/history/diff/restore 预览与 --yes、confirm、用法错误。 <!--n:w6rpie-->
 - [x] 自验证：YAML 锚点/别名/标签只读 + 真实 ~/.agents/skills 语料往返 <!--t:3b15ut--> #knowledge #test !1
       ↳ YAML 锚点/别名/标签只读；真实 ~/.agents/skills 只读扫描 672 md / 79 SKILL.md 并完成临时副本 save/restore 逐字节一致。 <!--n:3b15ut-->
+- [ ] Project Intelligence 重实施 Step 0：恢复设计基线与现状审计（任务书 tasks/project-intelligence-reimplementation-brief.md） <!--t:q21uqf--> #process #docs !1
+      ↳ 2026-12-18 归档 plan/ 六份历史资料（不执行重实施）：①project-intelligence-v1-v1.1-decision-review.html（与 (1) 副本逐字节相同）→ docs/project-intelligence/project-intelligence-v1-v1.1-decision-review.html；②粘贴的 Markdown (1)(2).md（Q21–Q30 只读技术核对）→ docs/project-intelligence/project-intelligence-q21-q30-technical-audit.md；③Virgo-Project-Intelligence-Agent-Recovery-and-Reimplementation-Brief.md → tasks/project-intelligence-reimplementation-brief.md（与既有 investigation-brief 同目录）；④index(1).html 与 virgo-project-contract-spec/index.html 逐字节相同、⑤project-intelligence-v1-final-agent-execution-plan.html 与 docs/project-intelligence/ 同名文件逐字节相同，两份重复副本随 plan/ 一并清除。Q31–Q47 材料不在仓库内（UNKNOWN）；brief 提到的 粘贴的文本 txt 亦未提供。核对发现：仓库已有 intelligence 代码（crates/todo-core/src/intelligence/、tests/intelligence_e2e.rs、todo audit 子命令、IntelligenceView），但 TODO.md/verification-log 零提及，且 ADR-030 写“Deferred（未启动）”与 architecture/data-model 状态行“Phase 1A–1G 已实现”矛盾——属重实施 Step 0 的审计对象，本轮未核实。 <!--n:q21uqf-->
 
 ## Doing
 - [ ] 人工验收看板任务写回 TODO.md <!--t:h4m9zc--> #desktop #manual !1 ^3000
