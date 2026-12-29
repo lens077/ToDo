@@ -1574,3 +1574,15 @@ file=…/images/<id>/cover.jpg size=843848
 - 用户 17:56 授权提交推送 X 核心改动、客户端打包；官网新文案/设计另行审核。
 - 聚焦 83 项通过、7 项忽略；项目合同检查通过。真实 X 网络和原生桌面完整体验未验收。
 - 现有 arm64-v8a APK 内部原生 ELF 与解压后的 Tauri 前端资源确认有 /2/status、/2/thread、reading_expand_thread 和“展开串文”。新旧 APK 签名证书不同，现有用户不能覆盖安装；不替换官网 Android 下载包直至原签名身份或无损迁移明确。
+
+## 2026-12-29 Android 分享后首次阅读正文空白（0.1.2 / versionCode 1003）
+
+- 基线 `9b3f6b8` 加此前 Android intent 收敛（无 task affinity、noHistory）。真实 Android arm64 模拟器上对公开 RFC1149 发起 ACTION_SEND，解析完成时标题/列表摘要已更新、详情正文仍空白；返回列表重新进入即可见正文。浏览器生产构建的同样异步解析剧本稳定失败。
+- 根因：ReaderView 的正文 DOM / Recogito 初始化仅依赖 ID；同一文章 pending→ok 更新 HTML 不触发正文初始化。另外首次 GET 尚未返回时解析完成事件可被漏掉，前次导航的延迟 GET 也可能覆写当前详情。
+- 修复：正文依赖 ID、HTML 与图片路径；空正文不启动标注器、不写阅读进度；同一阅读目标内更新正文保留阅读状态，清理过期选区。请求以打开目标实例/递增序号为边界，监听先于首次读取/续解析；仅当前可见 pending 详情每两秒从权威数据重新对账，成功或失败终止，重复 pending 不覆盖用户上下文草稿。Android 分享桥先订阅、再串行取 pending slot，修复 StrictMode 异步监听清理。
+- 验证：TypeScript、Vite 生产构建、`reading.spec.ts` 全部 31 例及 `reader-share-open.spec.ts` 新增 6 例（冷启动、事件先于首次 GET、旧 GET 乱序、漏事件、解析失败、pending 草稿保留），共 37/37。真实 Android 模拟器 warm ACTION_SEND 到全新 RFC2549，界面显示解析中，12 秒后未离开页面即出现正文。使用的是实际 Rust 网络解析及 Android WebView，分享入口由 ADB 触发，并非安装微信的真实设备。
+- `make build-android` 实际成功，APK package `com.sumery.virgo`，versionName 0.1.2、versionCode 1003、ABI arm64-v8a。最终 unsigned SHA256 `b46a7631fbf522d7c30c2d3459f534d7cc1f90b1bae266c12647dbac047f6123`，QA debug-signed SHA256 `e28151d62db5aaa94aa4e2c516c13c6bfeb1cab9e7c0a93f57e1654163330edd`。正式签名、官网发布另由发布流程处理，未将 debug APK 定义为正式发布包。
+- 旧版/新版截图与原始日志保存在本机 `~/virgo-reader-acceptance-20261229/`。未验证：用户手机、微信真实文章图片加载和微信内部跳转差异。不得将原生模拟器公开网络文章验收表述为微信真机端到端已通过。
+- 正式签名首轮 1003 候选（SHA256 `6d6c109e81831a5adf3572216655fea3fb2718acc4a2078c359b21b570d7577a`）冷/热分享正文均通过，但同签名覆盖安装后收件箱 2→0，立即阻断候选发布。进一步发现 Rust `resolve_mobile_data_dir` 在首次启动时若 files 不存在，会把持久数据写入可被系统清理的 cache。真实 Android 日志证实首次运行中 `/data/user/0/com.sumery.virgo/files` 原本不存在；修复为创建 durable files，禁止 cache 持久化 fallback，并增加真实文件在模拟 cache 清理后仍保留的测试。该历史 cache 数据无自动迁移；旧 debug 签名不能覆盖升级，卸载前须备份/同步重要资料。
+- 第二轮验证：移动目录单测 6/6，desktop lib 39 passed / 5 ignored，cargo fmt / diff / todo contract 均通过。重新 `make build-android` 成功，最终 unsigned SHA256 `304b6314265a00b3575e3545beb27e2d7afa153d579bf009f7340fa09ae398ea`；由正式发版流程签名的候选 `virgo-0.1.2-r3-arm64-v8a-durable.apk` SHA256 `45a7a580c469865178c4b1a37718821371e265c60dd0899990fa0c8cc1b431cf`，签名证书 SHA256 `460de9f581b8bb41b2b571d10b53280ac9badd7bff4f5a1e95e461d089a539b5`，v2/v3 均通过。仅此最终候选进入发布评估。
+- 最终原生验收：专用 AVD VirgoShareQA_20261229（Android arm64，emulator-5582）全新安装、冷分享 RFC1149、热分享 RFC2549，均无需从阅读页返回再进入。真实网络解析未完成时显示解析状态，完成后自动渲染正文。正式同签名 `adb install -r` 成功，firstInstallTime 保持不变，首次启动进入收件箱 2→2。关闭模拟器 Wi-Fi 和移动数据后，两篇原正文均可打开验证内容已经持久化；验后恢复网络。日志 fresh 首次 files previously existed=false，覆盖安装后三次均 true。原始证据 `~/virgo-reader-acceptance-20261229/durable-official-native-acceptance.log`，`durable-official-*.png`（8 张已实看）。微信真实客户端/用户手机未验收。

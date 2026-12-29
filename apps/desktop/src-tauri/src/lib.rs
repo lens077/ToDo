@@ -929,33 +929,9 @@ fn status_after_setup(elapsed: Duration, shortcut_result: Result<(), String>) ->
     }
 }
 
-/// First writable app-private directory on mobile: `$HOME` when the Android
-/// runtime sets it, otherwise `TMPDIR` (the app cache dir set by
-/// `ActivityThread`). Returns `None` only if neither resolves, matching the
-/// desktop error path.
-#[cfg(mobile)]
-fn mobile_writable_dir() -> Option<PathBuf> {
-    resolve_mobile_writable_dir(
-        std::env::var_os("HOME").map(PathBuf::from),
-        std::env::var_os("TMPDIR").map(PathBuf::from),
-    )
-}
-
-/// Pure core of [`mobile_writable_dir`], so the precedence rules are testable on
-/// any host. Only the mobile build calls it outside tests.
-/// `$HOME` wins when it resolves to a directory; otherwise `$TMPDIR` is
-/// used as-is (it need not exist — it is the app cache dir the runtime set).
-#[cfg_attr(not(mobile), allow(dead_code))]
-fn resolve_mobile_writable_dir(home: Option<PathBuf>, tmpdir: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(home) = home.filter(|path| path.is_dir()) {
-        return Some(home);
-    }
-    tmpdir
-}
-
-/// Directory that should hold long-lived app data on mobile. `TMPDIR` points
-/// at `…/cache`, a sibling of `…/files`; the system may clear the cache, so
-/// prefer `files` and only fall back to the cache when it is missing.
+/// Long-lived app-private storage on mobile. Android's TMPDIR points at
+/// the app cache directory; its sibling files directory may not exist on the
+/// very first launch. Never store the user's library in the evictable cache.
 #[cfg(mobile)]
 pub(crate) fn mobile_data_dir() -> Option<PathBuf> {
     resolve_mobile_data_dir(
@@ -964,23 +940,30 @@ pub(crate) fn mobile_data_dir() -> Option<PathBuf> {
     )
 }
 
-/// Pure core of [`mobile_data_dir`].
-///
-/// `files` is preferred over the cache because the system may clear the cache
-/// between launches; `$HOME` is the last resort. This ordering is the whole point of
-/// the fix (09809ff): picking the cache would lose the user's library on restart.
-/// Only the mobile build calls it outside tests.
+/// On Android, create files on first launch instead of silently falling back
+/// to cache (the latter can be cleared by an app update). Other platforms use
+/// HOME when available; never manufacture a sibling of an arbitrary TMPDIR.
 #[cfg_attr(not(mobile), allow(dead_code))]
 fn resolve_mobile_data_dir(tmpdir: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(files) = tmpdir
         .as_ref()
+        .filter(|cache| cache.file_name().is_some_and(|name| name == "cache"))
         .and_then(|cache| cache.parent())
+        .filter(|parent| parent.is_absolute())
         .map(|parent| parent.join("files"))
-        .filter(|files| files.is_dir())
     {
-        return Some(files);
+        #[cfg(target_os = "android")]
+        let existed = files.is_dir();
+        if std::fs::create_dir_all(&files).is_ok() && files.is_dir() {
+            #[cfg(target_os = "android")]
+            eprintln!(
+                "virgo mobile durable storage: {} (previously existed: {existed})",
+                files.display()
+            );
+            return Some(files);
+        }
     }
-    resolve_mobile_writable_dir(home, tmpdir)
+    home.filter(|path| path.is_dir())
 }
 
 /// 账号信息与设备密钥的落盘目录：与 `desktop.json` 同处 `~/.todo`，移动端
@@ -1295,36 +1278,9 @@ pub fn run() {
 mod mobile_dir_tests {
     use super::*;
 
-    /// `$HOME` wins when it exists; `$TMPDIR` is only a fallback.
-    ///
-    /// This is the 552f47a invariant: store resolution must never fail while a
-    /// writable app-private directory exists, and it must not prefer the cache.
-    #[test]
-    fn home_wins_over_tmpdir_when_it_exists() {
-        let home = tempfile::tempdir().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let resolved = resolve_mobile_writable_dir(
-            Some(home.path().to_path_buf()),
-            Some(tmp.path().to_path_buf()),
-        );
-        assert_eq!(resolved.as_deref(), Some(home.path()));
-    }
-
-    /// A `$HOME` that does not exist is skipped, not returned.
-    #[test]
-    fn a_missing_home_falls_through_to_tmpdir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let resolved = resolve_mobile_writable_dir(
-            Some(PathBuf::from("/nonexistent/home/for/tests")),
-            Some(tmp.path().to_path_buf()),
-        );
-        assert_eq!(resolved.as_deref(), Some(tmp.path()));
-    }
-
     /// With nothing resolvable the result is `None` — never a panic.
     #[test]
     fn no_environment_resolves_to_none() {
-        assert!(resolve_mobile_writable_dir(None, None).is_none());
         assert!(resolve_mobile_data_dir(None, None).is_none());
     }
 
@@ -1344,22 +1300,40 @@ mod mobile_dir_tests {
         assert_eq!(resolved.as_deref(), Some(files.as_path()));
     }
 
-    /// When `files` is absent the cache itself is used rather than nothing.
+    /// On a fresh installation the first launch must create durable storage.
     #[test]
-    fn missing_files_falls_back_to_the_cache() {
+    fn missing_files_is_created_and_survives_cache_eviction() {
         let root = tempfile::tempdir().unwrap();
         let cache = root.path().join("cache");
         std::fs::create_dir_all(&cache).unwrap();
 
+        let files = root.path().join("files");
         let resolved = resolve_mobile_data_dir(Some(cache.clone()), None);
-        assert_eq!(resolved.as_deref(), Some(cache.as_path()));
+        assert_eq!(resolved.as_deref(), Some(files.as_path()));
+        std::fs::write(files.join("fixture"), b"retained").unwrap();
+        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        assert_eq!(
+            resolve_mobile_data_dir(Some(cache), None).as_deref(),
+            Some(files.as_path())
+        );
+        assert_eq!(std::fs::read(files.join("fixture")).unwrap(), b"retained");
+    }
+
+    #[test]
+    fn unavailable_files_does_not_fall_back_to_evictable_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(root.path().join("files"), b"not a directory").unwrap();
+        assert!(resolve_mobile_data_dir(Some(cache), None).is_none());
     }
 
     /// `$HOME` is the last resort when `$TMPDIR` yields no `files` sibling.
     #[test]
     fn home_is_the_last_resort() {
         let root = tempfile::tempdir().unwrap();
-        let cache = root.path().join("cache");
+        let cache = root.path().join("not-an-android-cache");
         std::fs::create_dir_all(&cache).unwrap();
         let home = tempfile::tempdir().unwrap();
 
@@ -1383,7 +1357,6 @@ mod mobile_dir_tests {
             (Some(PathBuf::from("")), Some(PathBuf::from(""))),
         ];
         for (tmpdir, home) in cases {
-            let _ = resolve_mobile_writable_dir(home.clone(), tmpdir.clone());
             let _ = resolve_mobile_data_dir(tmpdir, home);
         }
     }

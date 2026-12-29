@@ -136,12 +136,34 @@ export function App() {
       void readingModelRef.current.openArticle(payload.id);
       void readingModelRef.current.refresh();
     };
-    void (async () => {
-      const pending = await reading.takeSharedOpen();
+    // The native slot is the durable hand-off for both cold and warm opens.
+    // Subscribe first, then drain it; a share between the two cannot be lost.
+    let draining = false;
+    let requested = false;
+    const drain = async () => {
       if (cancelled) return;
-      if (pending) openShared(pending);
-      unlisten = await reading.onShareOpen(openShared);
-    })();
+      requested = true;
+      if (draining) return;
+      draining = true;
+      try {
+        while (!cancelled && requested) {
+          requested = false;
+          const pending = await reading.takeSharedOpen();
+          if (!cancelled && pending) openShared(pending);
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    void (async () => {
+      const stop = await reading.onShareOpen(() => void drain());
+      if (cancelled) {
+        stop();
+        return;
+      }
+      unlisten = stop;
+      await drain();
+    })().catch(() => {});
     return () => {
       cancelled = true;
       unlisten?.();

@@ -41,13 +41,17 @@
 
         <!-- 系统分享接收：任何 app 的「分享」→ Virgo。SEND 过滤器挂在两个
              activity-alias 上，分享面板因此出现两个入口（决策⑨）：
-             「保存到 Virgo」→ 直接 POST 到 todo-sync 服务器（现有行为）；
+             「保存到 Virgo」→ 深链 virgo://reading/save?url=… 本地先入列；
              「在 Virgo 打开」→ 深链 virgo://reading/open?url=… 进主界面，
              由 Rust reading::handle_share_open 秒回入列并直接打开这篇。
-             ShareReceiverActivity 按 component 的别名区分两种模式。 -->
+             ShareReceiverActivity 按 component 的别名区分两种模式。
+             分享壳独立且无 affinity：外部 NEW_TASK 不能复用 MainActivity 已打开的 task
+             而跳过本次 SEND。转发后 finish，不保留分享壳在返回栈。 -->
         <activity
             android:name=".ShareReceiverActivity"
             android:exported="true"
+            android:taskAffinity=""
+            android:noHistory="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 

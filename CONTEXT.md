@@ -44,6 +44,8 @@ _Avoid_: Daily task list, separate inbox
 
 进度只在这里做摘要；逐条任务见 `TODO.md`，逐阶段验证证据见 `docs/verification-log.md`。换机/交接入口见 `docs/handoff-2026-11-18.md`。
 
+- 2026-12-29：Android 分享首次打开阅读页正文空白修复（versionCode 1003）：正文随异步解析终态刷新、阻止过期请求覆盖与冷启动漏事件；37/37 阅读浏览器回归、原生 Android arm64 模拟器真实 ACTION_SEND/公开文章网络解析验证。另修复首次启动持久库误落 cache，正式签名候选在 AVD 冷/热分享、同签名覆盖重装及断网回读两篇正文均通过。微信真实设备验收仍是独立边界，详见 `docs/verification-log.md`。
+
 - Workspace / Project Profile / Knowledge / Session / Overview（蓝图 Phase 1–7）已实现、通过测试，并在 M0-B 按模块提交（6 个提交 / 51 文件，2026-11-07）后 push 到 `origin/main`；审计结论见 `docs/audits/2026-11-03-audit.md`。
 - M0 收口已完成：完整门禁恢复，`git status` 曾清零，本地与 `origin/main` 同步（M0-A 2026-11-06、M0-B 2026-11-07、D-M0-2 push 2026-11-07）。
 - 桌面端 release 已上线：2026-11-19 决策⑦拍板不等签名公证，v0.1.0 未签名构建随官网 `/downloads/` 三端公开分发（`TODO.md` `d3l8hn` 已关闭）；签名路径回开条件见 `TODO.md` `b1gxqf`。

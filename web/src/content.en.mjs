@@ -12,10 +12,10 @@ const CDN = "https://virgo-pages.apikv.com";
 const dl = {
   app: `${CDN}/dl/releases/0.1.2-r2/Sumery-Virgo-0.1.2-aarch64-apple-darwin.app.zip`,
   cli: `${CDN}/dl/releases/0.1.2-r2/todo-0.1.2-aarch64-apple-darwin.tar.gz`,
-  apk: `${CDN}/dl/releases/0.1.2/virgo-0.1.2-arm64-v8a.apk`,
+  apk: `${CDN}/dl/releases/0.1.2-r3/virgo-0.1.2-r3-arm64-v8a.apk`,
   win: `${CDN}/dl/releases/0.1.2-r2/Sumery-Virgo-0.1.2-x64-setup.exe`,
   sums: `${CDN}/dl/releases/0.1.2-r2/SHA256SUMS`,
-  androidSums: `${CDN}/dl/releases/0.1.2/SHA256SUMS`,
+  androidSums: `${CDN}/dl/releases/0.1.2-r3/SHA256SUMS`,
 };
 
 export default {
@@ -38,7 +38,7 @@ export default {
   brand: { kicker: "SUMERY · VIRGO", name: "Virgo", sub: "Local · Markdown is the single source of truth" },
   status: {
     label: "Status",
-    text: "Released: v0.1.2-r2 for macOS (Apple Silicon) and Windows (x64); Android (arm64) remains on v0.1.2; the macOS archive is not Apple-signed or notarized, so the first open needs a manual override.",
+    text: "Released: v0.1.2-r2 for macOS (Apple Silicon) and Windows (x64); Android (arm64) v0.1.2-r3 fixes the initially blank shared-article reader; the macOS archive is not Apple-signed or notarized, so the first open needs a manual override.",
     cta: { label: "Write to us", href: mailto, event: { name: "feedback", data: { from: "status" } } },
   },
   nav: [
@@ -57,7 +57,7 @@ export default {
       { kind: "ghost", label: "Download for Android", href: dl.apk, event: { name: "download", data: { from: "hero-android" } } },
       { kind: "ghost", label: "See how it reconciles", href: "#how" },
     ],
-    fine: "v0.1.2-r2 · macOS / Windows; v0.1.2 · Android · macOS build is unsigned; one-time Gatekeeper override.",
+    fine: "v0.1.2-r2 · macOS / Windows; v0.1.2-r3 · Android · macOS build is unsigned; one-time Gatekeeper override. Android: back up data and reinstall when migrating from an older signing identity.",
   },
   how: {
     id: "how",
@@ -159,7 +159,7 @@ export default {
     title: "Download Sumery Virgo.",
     sub: null,
     body: [
-      `Release revision v0.1.2-r2 for macOS (Apple Silicon) and Windows (x64); Android (arm64-v8a) remains on v0.1.2, free, no sign-up. Unzip the download and drag <code>Sumery Virgo.app</code> into Applications; checksums: <a href="${dl.sums}" rel="noopener">macOS / Windows</a>, <a href="${dl.androidSums}" rel="noopener">Android (original release)</a>.`,
+      `Release revision v0.1.2-r2 for macOS (Apple Silicon) and Windows (x64); Android (arm64-v8a) release revision v0.1.2-r3, free, no sign-up. Unzip the download and drag <code>Sumery Virgo.app</code> into Applications; checksums: <a href="${dl.sums}" rel="noopener">macOS / Windows</a>, <a href="${dl.androidSums}" rel="noopener">Android r3</a>. This Android release uses a new long-term signing identity. Back up or export important local data before uninstalling an older differently signed build; uninstalling clears local data. Future releases with the same signing identity can update in place.`,
       `The archive has no Developer ID signature or notarization yet (the Apple developer fee hasn't been paid), so Gatekeeper stops the first open. Pick either override: in System Settings → Privacy & Security, click “Open Anyway”; or run <code>xattr -cr "/Applications/Sumery Virgo.app"</code> in a terminal. One override, and it opens normally afterwards.`,
       `A signed and notarized build will follow; until then this unsigned build is the official release. CLI users can also download the <code>todo</code> CLI on its own. Android and Windows test builds are out; Linux will come later. If it won't open, or anything else breaks, <a href="${mailto}">write to us</a>.`,
     ],
@@ -169,7 +169,7 @@ export default {
     rows: [
       ["macOS · Apple Silicon", `v0.1.2-r2 · <a href="${dl.app}">Download .app.zip</a>`],
       ["macOS CLI · Apple Silicon", `v0.1.2-r2 · <a href="${dl.cli}">Download todo .tar.gz</a>`],
-      ["Android · arm64-v8a", `v0.1.2 · <a href="${dl.apk}">Download .apk</a>`],
+      ["Android · arm64-v8a", `v0.1.2-r3 · <a href="${dl.apk}">Download .apk</a>`],
       ["Windows · x64", `v0.1.2-r2 · <a href="${dl.win}">Download .exe</a>`],
       ["Other platforms", "Linux later"],
     ],

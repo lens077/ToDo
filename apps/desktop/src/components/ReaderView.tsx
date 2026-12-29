@@ -217,8 +217,8 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
     anchor: detail.progress_anchor,
   });
   const idleTimer = React.useRef<number | null>(null);
-  // A programmatic scroll (restore, 从头开始) is not reading: the one scroll
-  // event it raises is swallowed so it neither saves nor dismisses.
+  // Programmatic scrolls (restore, 从头开始) are not reading. Layout settling
+  // may dispatch several scroll events for one restore; ignore the whole burst.
   const programmaticAt = React.useRef(0);
   const bannerBaseline = React.useRef(detail.progress_percent);
   const [livePercent, setLivePercent] = React.useState(detail.progress_percent);
@@ -271,6 +271,11 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
     const body = bodyRef.current;
     const pane = paneRef.current;
     if (!body || !pane) return undefined;
+    // The first shared detail can be a pending placeholder. A later parse or
+    // refetch changes this same article's HTML without changing its ID.
+    if (!detail.content_html.trim()) return undefined;
+    setPendingSelection(null);
+    setToolbar(null);
     body.innerHTML = resolveImageSources(detail.content_html, detail.image_dir);
     linkifyBareUrls(body);
     // 微信文章内链打标：CSS 据此加书本图标，点击也走确认弹窗而不是外链菜单。
@@ -361,7 +366,11 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
     annotator.on('clickAnnotation', onClick);
 
     // Restore: anchor first, percentage as the fallback, top when unread.
-    const anchorIndex = parseAnchor(detail.progress_anchor);
+    const previousPosition = positionRef.current;
+    const position = previousPosition.interacted ? previousPosition : {
+      percent: detail.progress_percent, anchor: detail.progress_anchor,
+    };
+    const anchorIndex = parseAnchor(position.anchor);
     const scrollTo = (top: number) => {
       const target = Math.max(0, Math.round(top));
       if (Math.abs(pane.scrollTop - target) < 2) return;
@@ -369,7 +378,7 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
       pane.scrollTop = target;
     };
     const restore = () => {
-      if (detail.read_at !== null || detail.progress_percent >= 100) {
+      if (detail.read_at !== null || position.percent >= 100) {
         scrollTo(0);
         return;
       }
@@ -378,15 +387,15 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
         block.classList.add('reader-last-read');
         const offset = block.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
         scrollTo(offset - 12);
-      } else if (detail.progress_percent > 0) {
-        scrollTo(((detail.progress_percent / 100) * pane.scrollHeight) - pane.clientHeight);
+      } else if (position.percent > 0) {
+        scrollTo(((position.percent / 100) * pane.scrollHeight) - pane.clientHeight);
       }
       bannerBaseline.current = percentFromScroll(pane);
-      if (shouldOfferResume(detail)) setBanner('resumed');
+      if (!positionRef.current.interacted && shouldOfferResume(detail)) setBanner('resumed');
     };
     restore();
     // Images settle the layout after first paint; re-anchor once they do.
-    const settle = window.setTimeout(restore, 400);
+    const settle = window.setTimeout(() => { if (positionRef.current === previousPosition) restore(); }, 400);
 
     return () => {
       window.clearTimeout(settle);
@@ -397,11 +406,12 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
       annotator.off('clickAnnotation', onClick);
       annotator.destroy();
       annotatorRef.current = null;
+      blocksRef.current = [];
       body.innerHTML = '';
     };
-    // Mount once per article; annotation edits flow through the annotator API.
+    // Rebuild only when the actual content changes; note/progress edits keep the DOM and selection in place.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail.id]);
+  }, [detail.id, detail.content_html, detail.image_dir]);
 
   // Notes edited in the side pane are pushed into the annotator's bodies so
   // its state (and any future export) stays whole.
@@ -430,10 +440,10 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
     let frame: number | null = null;
     const measure = () => {
       frame = null;
-      if (programmaticAt.current && performance.now() - programmaticAt.current < 200) {
-        programmaticAt.current = 0;
-        return;
-      }
+      // A stub has no readable position; scrolling its context is not reading.
+      if (!bodyRef.current?.innerHTML.trim()) return;
+      if (programmaticAt.current && performance.now() - programmaticAt.current < 200) return;
+      programmaticAt.current = 0;
       const percent = percentFromScroll(pane);
       const anchor = anchorFromScroll(blocksRef.current, pane);
       positionRef.current = { percent, anchor, interacted: true };
@@ -649,6 +659,15 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
                 event.preventDefault();
               }}
             >
+            {!detail.content_html.trim() && (
+              <p className="reader-body" role={detail.parse_status === 'failed' ? 'alert' : 'status'}>
+                {detail.parse_status === 'pending'
+                  ? '正在解析文章正文，解析完成后会自动显示。'
+                  : detail.parse_status === 'failed'
+                    ? '正文解析失败，链接已保留。可重新解析或在浏览器打开。'
+                    : '此文章没有可显示的正文。'}
+              </p>
+            )}
             <div className="reader-body" ref={bodyRef} data-testid="reader-body" onClick={handleArticleLink} />
             {lightbox && (
               <ImageLightbox src={lightbox} outsideClose={settings.lightboxOutsideClose} onClose={() => setLightbox(null)} />

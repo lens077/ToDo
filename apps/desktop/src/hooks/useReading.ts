@@ -52,6 +52,30 @@ export function useReading() {
   const [open, setOpen] = React.useState<ReadingArticleDetail | null>(null);
   const [opening, setOpening] = React.useState<string | null>(null);
   const readSequence = React.useRef(0);
+  // A reader opening owns its requests before its first detail is rendered.
+  // A later opening (even of the same ID) or close invalidates every older GET.
+  const readerTarget = React.useRef<{ id: string; request: number } | null>(null);
+  const parsedReady = React.useRef<Promise<void>>(Promise.resolve());
+  const loadReaderDetail = React.useCallback(async (
+    target: { id: string; request: number },
+    reportError = true,
+  ) => {
+    const request = ++target.request;
+    const isCurrent = () => readerTarget.current === target && target.request === request;
+    try {
+      const detail = await reading.get(target.id);
+      if (!isCurrent()) return;
+      // A periodic peek that is still pending must not reset the reader's
+      // draft context or local progress just because IPC returned a new object.
+      if (!reportError && detail.parse_status === 'pending') return;
+      setOpen(detail);
+      setError(null);
+    } catch (caught) {
+      if (isCurrent() && reportError) setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      if (isCurrent()) setOpening(null);
+    }
+  }, []);
 
   const refresh = React.useCallback(async () => {
     const request = ++readSequence.current;
@@ -70,34 +94,66 @@ export function useReading() {
 
   React.useEffect(() => {
     void refresh();
-    // 上次退出时还在解析的条目在这里续跑，避免「解析中」永远停住。
-    void reading.resumePending().catch(() => {});
-  }, [refresh]);
-
-  // 后台解析完成（成功或失败）后刷新列表，让状态徽标与正文一起更新。
-  // 打开中的文章解析完成后还要重新取一次 detail：replaceSummary 只带列表
-  // 字段（没有 content_html），当前阅读页会一直停在「解析中」的空白正文，
-  // 返回列表再进来才能看到——真机分享「在 Virgo 打开」踩过这个坑。
-  const openRef = React.useRef(open);
-  openRef.current = open;
-  React.useEffect(() => {
+    let cancelled = false;
     let stop: (() => void) | undefined;
-    void reading
-      .onParsed((event) => {
-        void refresh();
-        const opened = openRef.current;
-        if (event.status === 'ok' && opened?.id === event.id) {
-          void reading
-            .get(event.id)
-            .then((detail) => setOpen((current) => (current && current.id === detail.id ? detail : current)))
-            .catch(() => {});
-        }
-      })
-      .then((unlisten) => {
-        stop = unlisten;
-      });
-    return () => stop?.();
-  }, [refresh]);
+    const ready = reading.onParsed((event) => {
+      if (cancelled) return;
+      void refresh();
+      const target = readerTarget.current;
+      // The event can precede the first get() response. Address the requested
+      // reader, not the last render, and use the newest detail request only.
+      if (target?.id === event.id) void loadReaderDetail(target);
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else stop = unlisten;
+    }).catch(() => {});
+    parsedReady.current = ready;
+    // Start resumed parses only after subscribing, so even an immediate result
+    // has an observer. On registration failure, pending-reader reconciliation
+    // below still rechecks the authoritative store.
+    void ready.then(() => {
+      if (!cancelled) void reading.resumePending().catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [refresh, loadReaderDetail]);
+
+  // A suspended WebView can miss a transient event. Reconcile only the one
+  // open pending article, not the whole library; stop at either terminal state.
+  // Never start a second periodic read before the previous one settles.
+  React.useEffect(() => {
+    if (open?.parse_status !== 'pending') return;
+    const target = readerTarget.current;
+    if (!target || target.id !== open.id) return;
+    let stopped = false;
+    let timer: number | undefined;
+    let inFlight = false;
+    const poll = async () => {
+      if (stopped || readerTarget.current !== target || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        await loadReaderDetail(target, false);
+      } finally {
+        inFlight = false;
+      }
+    };
+    const schedule = () => {
+      timer = window.setTimeout(async () => {
+        await poll();
+        if (!stopped) schedule();
+      }, 2000);
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') void poll(); };
+    schedule();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [open?.id, open?.parse_status, loadReaderDetail]);
 
   // SSE 自动对账拉到新条目时也要刷新：它可能发生在别的视图里，
   // 那时阅读视图并未挂载，不能只依赖 SyncControl 的监听。
@@ -278,19 +334,18 @@ export function useReading() {
   );
 
   const openArticle = React.useCallback(async (id: string) => {
+    const target = { id, request: 0 };
+    readerTarget.current = target;
     setOpening(id);
-    try {
-      const detail = await reading.get(id);
-      setOpen(detail);
-      setError(null);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setOpening(null);
-    }
-  }, []);
+    // Subscribe before the first GET; an earlier parse is already on disk.
+    await parsedReady.current;
+    if (readerTarget.current !== target || target.request !== 0) return;
+    await loadReaderDetail(target);
+  }, [loadReaderDetail]);
 
   const closeArticle = React.useCallback(() => {
+    readerTarget.current = null;
+    setOpening(null);
     setOpen(null);
     void refresh();
   }, [refresh]);
@@ -326,6 +381,10 @@ export function useReading() {
       try {
         await reading.remove(id);
         setArticles((current) => current.filter((article) => article.id !== id));
+        if (readerTarget.current?.id === id) {
+          readerTarget.current = null;
+          setOpening(null);
+        }
         setOpen((current) => (current && current.id === id ? null : current));
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : String(caught));
