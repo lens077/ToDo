@@ -30,6 +30,10 @@ use serde_json::Value;
 use crate::{Error, Result};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
+/// FxTwitter 要求请求带非空 `User-Agent`：空 UA 直接 401，浏览器 UA 并不被拦
+/// （实测 Safari / curl / MyBot 都 200）。用可识别的应用串，既过门也便于对方
+/// 识别来源。
+const X_API_USER_AGENT: &str = concat!("SumeryVirgo/", env!("CARGO_PKG_VERSION"));
 /// 微信正文页对「桌面 Safari」这类指纹会返回「参数错误」壳（尤其移动网络出口）。
 /// 用微信内置浏览器的 UA 再试一次，能过风控的概率明显更高。
 const WECHAT_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UQ1A.240205.004) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/122.0.6261.120 Mobile Safari/537.36 XWEB/1220117 MMWEBSDK/20240404 MMWEBID/1234 MicroMessenger/8.0.49.2600(0x28003133) WeChat/arm64 Weixin NetType/WIFI Language/zh_CN ABI/arm64";
@@ -910,6 +914,53 @@ impl ReadingStore {
                 extracted.markdown,
                 extracted.word_count,
                 extracted.reading_minutes,
+            ],
+        )?;
+        drop(connection);
+        self.get(id)
+    }
+
+    /// Expands an X thread (串文) into the article it belongs to: fetches the
+    /// whole chain on demand and merges the follow-up tweets into the stored
+    /// body. This is the only path that costs an extra request, and it is
+    /// reached solely when the user asks for it — most tweets have no thread.
+    ///
+    /// Returns the refreshed detail. A tweet with no thread, or one whose
+    /// thread cannot be fetched, leaves the stored article untouched instead of
+    /// blanking it: the expansion is additive, never destructive.
+    pub fn expand_thread(&self, id: &str) -> Result<ReadingArticleDetail> {
+        let detail = self.get(id)?;
+        let Some(tweet_id) = x_status_id(&detail.article.url) else {
+            return Err(Error::ReadingFetch("只有 X（推特）帖子可以展开串文".into()));
+        };
+        let Some(html) = fetch_x_thread_html(&tweet_id) else {
+            return Ok(detail);
+        };
+        let extracted = x_tweet_extract(&html)
+            .ok_or_else(|| Error::ReadingFetch("展开串文后没有解析出正文".into()))?;
+        if extracted.word_count <= detail.article.word_count {
+            return Ok(detail);
+        }
+        let image_dir = self.image_dir(id);
+        let localized = localize_images(
+            &extracted.content_html,
+            &detail.article.url,
+            &image_dir,
+            &self.image_proxy,
+        );
+        let connection = self.connect()?;
+        connection.execute(
+            "UPDATE articles SET content_html = ?2, word_count = ?3, reading_minutes = ?4,
+                    excerpt = ?5, parse_status = 'ok', parse_error = '',
+                    parse_attempts = 0, parse_retry_at = NULL, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                localized,
+                extracted.word_count,
+                extracted.reading_minutes,
+                extracted.excerpt,
+                now_ms(),
             ],
         )?;
         drop(connection);
@@ -2188,16 +2239,18 @@ fn x_status_id(url: &str) -> Option<String> {
 }
 
 /// Fetches a tweet as structured JSON and wraps it in a small self-describing
-/// HTML document that `x_tweet_extract` parses back. FxTwitter goes first (it
-/// also carries X Articles and quoted tweets); the syndication API is the
-/// fallback. Returns `None` so the caller falls through to the ordinary page
-/// fetch.
+/// HTML document that `x_tweet_extract` parses back. API **v2 first**
+/// (`/2/status/{id}` — richer payload, `status` wrapper), then legacy
+/// `/i/status/{id}` (`tweet` wrapper, still works but no new fields), then
+/// the syndication API. Each step returns `None` on failure so the chain
+/// falls through instead of degrading.
 fn fetch_x_tweet(tweet_id: &str, page_url: &str) -> Option<FetchedPage> {
     let client = http_client().ok()?;
     let fetch_json = |url: &str| -> Option<serde_json::Value> {
         let response = client
             .get(url)
             .header("Accept", "application/json")
+            .header("User-Agent", X_API_USER_AGENT)
             .send()
             .ok()?;
         if !response.status().is_success() {
@@ -2205,8 +2258,12 @@ fn fetch_x_tweet(tweet_id: &str, page_url: &str) -> Option<FetchedPage> {
         }
         response.json().ok()
     };
-    let html = fetch_json(&format!("https://api.fxtwitter.com/i/status/{tweet_id}"))
+    let html = fetch_json(&format!("https://api.fxtwitter.com/2/status/{tweet_id}"))
         .and_then(|value| fx_tweet_html(&value))
+        .or_else(|| {
+            fetch_json(&format!("https://api.fxtwitter.com/i/status/{tweet_id}"))
+                .and_then(|value| fx_tweet_html(&value))
+        })
         .or_else(|| {
             let value = fetch_json(&format!(
                 "https://cdn.syndication.twimg.com/tweet-result?id={tweet_id}&token=x&lang=zh"
@@ -2268,18 +2325,17 @@ fn x_tweet_html(value: &serde_json::Value) -> Option<String> {
 /// Builds the synthetic document from the FxTwitter JSON, ported from the
 /// x-downloader script: plain tweets render text plus photos, X Articles
 /// render their Draft.js blocks, quoted tweets become a blockquote.
-fn fx_tweet_html(value: &serde_json::Value) -> Option<String> {
-    if value.get("code").and_then(serde_json::Value::as_i64) != Some(200) {
-        return None;
-    }
-    let tweet = value.get("tweet")?;
-    let author = tweet.pointer("/author/name").and_then(Value::as_str)?;
-    let handle = tweet
-        .pointer("/author/screen_name")
-        .and_then(Value::as_str)?;
-    if author.trim().is_empty() || handle.trim().is_empty() {
-        return None;
-    }
+/// Extracts the single-tweet rendering pieces shared by the standalone tweet
+/// document and each segment of an expanded thread: title, body HTML, cover.
+struct FxSegment {
+    title: String,
+    body: String,
+    cover: Option<String>,
+}
+
+/// Renders one tweet object (no wrapper) into its body HTML. Used for the
+/// primary tweet and, when a thread is expanded on demand, for every follow-up.
+fn fx_tweet_segment(tweet: &serde_json::Value) -> Option<FxSegment> {
     let text = tweet.get("text").and_then(Value::as_str).unwrap_or("");
     let source_url = tweet
         .get("url")
@@ -2346,13 +2402,156 @@ fn fx_tweet_html(value: &serde_json::Value) -> Option<String> {
             escape_html(url)
         ));
     }
+    Some(FxSegment { title, body, cover })
+}
+
+/// Fetches the whole thread for a status on demand (`/2/thread/{id}`) and
+/// renders it as one document: the head plus every follow-up in reply order.
+/// Only requested when the user asks to expand, because it costs an extra
+/// request per article and most tweets have no thread. Returns `None` when the
+/// thread is just the single tweet it already has.
+fn fetch_x_thread_html(tweet_id: &str) -> Option<String> {
+    let client = http_client().ok()?;
+    let response = client
+        .get(format!("https://api.fxtwitter.com/2/thread/{tweet_id}"))
+        .header("Accept", "application/json")
+        .header("User-Agent", X_API_USER_AGENT)
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let value: serde_json::Value = response.json().ok()?;
+    fx_thread_html(&value)
+}
+
+/// Renders a `/2/thread/{id}` payload into one document. `status` is the tweet
+/// that was linked (its metadata drives the document header); `thread` is the
+/// author's chain, which may be a single tweet — in that case there is nothing
+/// to expand and `None` is returned so the caller keeps the existing body.
+fn fx_thread_html(value: &serde_json::Value) -> Option<String> {
+    if value.get("code").and_then(serde_json::Value::as_i64) != Some(200) {
+        return None;
+    }
+    let status = value.get("status")?;
+    let author = status.pointer("/author/name").and_then(Value::as_str)?;
+    let handle = status
+        .pointer("/author/screen_name")
+        .and_then(Value::as_str)?;
+    if author.trim().is_empty() || handle.trim().is_empty() {
+        return None;
+    }
+    let thread = value
+        .get("thread")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().collect::<Vec<_>>())
+        .unwrap_or_default();
+    if thread.len() < 2 {
+        return None;
+    }
+    let head = fx_tweet_segment(status)?;
+    let mut body = String::new();
+    for (index, tweet) in order_thread_tweets(&thread).into_iter().enumerate() {
+        let Some(segment) = fx_tweet_segment(tweet) else {
+            continue;
+        };
+        if index > 0 {
+            body.push_str("<hr>");
+        }
+        body.push_str(&segment.body);
+    }
+    if body.trim().is_empty() {
+        return None;
+    }
     Some(x_tweet_document(
         author,
         handle,
-        &title,
+        &head.title,
         &body,
-        cover.as_deref(),
+        head.cover.as_deref(),
     ))
+}
+
+/// Builds the synthetic document from the FxTwitter JSON, ported from the
+/// x-downloader script: plain tweets render text plus photos, X Articles
+/// render their Draft.js blocks, quoted tweets become a blockquote.
+fn fx_tweet_html(value: &serde_json::Value) -> Option<String> {
+    if value.get("code").and_then(serde_json::Value::as_i64) != Some(200) {
+        return None;
+    }
+    // v2 wraps the payload in `status`; legacy v1 uses `tweet`. Both carry the
+    // same fields (verified against live payloads), so normalize once here.
+    let tweet = value.get("status").or_else(|| value.get("tweet"))?;
+    let author = tweet.pointer("/author/name").and_then(Value::as_str)?;
+    let handle = tweet
+        .pointer("/author/screen_name")
+        .and_then(Value::as_str)?;
+    if author.trim().is_empty() || handle.trim().is_empty() {
+        return None;
+    }
+    let segment = fx_tweet_segment(tweet)?;
+    Some(x_tweet_document(
+        author,
+        handle,
+        &segment.title,
+        &segment.body,
+        segment.cover.as_deref(),
+    ))
+}
+
+/// Orders a thread's tweets into the chain they were posted in. FxTwitter's
+/// `thread` array is not guaranteed to be in reply order, and members are linked
+/// by `replying_to.status`; walking from the head is what makes "read the whole
+/// thread top to bottom" true. Tweets with no known parent keep their relative
+/// order (a broken link still shows up instead of vanishing).
+fn order_thread_tweets<'a>(thread: &'a [&'a serde_json::Value]) -> Vec<&'a serde_json::Value> {
+    let id_of = |tweet: &serde_json::Value| -> Option<String> {
+        tweet.get("id").map(|id| match id {
+            serde_json::Value::String(value) => value.clone(),
+            other => other.to_string(),
+        })
+    };
+    let parent_of = |tweet: &serde_json::Value| -> Option<String> {
+        tweet
+            .pointer("/replying_to/status")
+            .map(|value| match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+    };
+
+    let mut remaining: Vec<&serde_json::Value> = thread.to_vec();
+    let mut ordered: Vec<&serde_json::Value> = Vec::new();
+    // Start points: tweets whose parent is not in this thread (the head).
+    let mut head: Option<usize> = None;
+    for (index, tweet) in remaining.iter().enumerate() {
+        let parent_is_member = parent_of(tweet).is_some_and(|parent| {
+            thread
+                .iter()
+                .any(|other| id_of(other).as_deref() == Some(parent.as_str()))
+        });
+        if !parent_is_member {
+            head = Some(index);
+            break;
+        }
+    }
+    if let Some(index) = head {
+        ordered.push(remaining.remove(index));
+    }
+    while !remaining.is_empty() {
+        let next = ordered
+            .last()
+            .and_then(|last| id_of(last))
+            .and_then(|last_id| {
+                remaining
+                    .iter()
+                    .position(|tweet| parent_of(tweet).as_deref() == Some(last_id.as_str()))
+            })
+            .or(if ordered.is_empty() { Some(0) } else { None })
+            .unwrap_or(0);
+        ordered.push(remaining.remove(next));
+    }
+    ordered
 }
 
 fn fx_photos(tweet: &serde_json::Value) -> Vec<String> {
@@ -4388,6 +4587,88 @@ mod tests {
             &serde_json::json!({"code": 200, "tweet": {"author": {"name": "", "screen_name": ""}}})
         )
         .is_none());
+        // v2 形状：`status` 包裹；错误码、空作者同样被拒。
+        assert!(fx_tweet_html(&serde_json::json!({"code": 404, "status": {}})).is_none());
+        assert!(fx_tweet_html(&serde_json::json!({
+            "code": 200,
+            "status": {"text": "x", "author": {"name": "   ", "screen_name": "a"}}
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn fx_v2_status_payload_renders_like_v1() {
+        // 实测 v2 响应形状（`status` 包裹，其余字段与 v1 的 `tweet` 同构）：
+        // 解析器必须两种形状都吃，v2 才是可用的主源。
+        let value = serde_json::json!({
+            "code": 200,
+            "status": {
+                "type": "status",
+                "text": "第一行\n\n第二行",
+                "url": "https://x.com/a/status/3",
+                "author": {"name": "作者", "screen_name": "author"},
+                "media": {"all": [
+                    {"type": "photo", "url": "https://pbs.twimg.com/media/2.jpg"}
+                ]},
+                "quote": {
+                    "text": "被引用的话",
+                    "author": {"screen_name": "quoted"}
+                }
+            }
+        });
+        let html = fx_tweet_html(&value).unwrap();
+        let extracted = x_tweet_extract(&html).unwrap();
+        assert_eq!(extracted.title, "第一行");
+        assert_eq!(extracted.site_name, "作者");
+        assert_eq!(extracted.byline.as_deref(), Some("@author"));
+        assert!(extracted.content_html.contains("<p>第二行</p>"));
+        assert!(extracted
+            .content_html
+            .contains(r#"<img src="https://pbs.twimg.com/media/2.jpg">"#));
+        assert!(extracted.content_html.contains("@quoted</a>: 被引用的话"));
+        assert!(extracted
+            .content_html
+            .contains(r#"href="https://x.com/a/status/3""#));
+        assert_eq!(
+            extracted.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/2.jpg")
+        );
+    }
+
+    #[test]
+    fn fx_v2_article_payload_renders_draftjs_blocks() {
+        let value = serde_json::json!({
+            "code": 200,
+            "status": {
+                "text": "长文预告",
+                "url": "https://x.com/a/status/4",
+                "author": {"name": "作者", "screen_name": "author"},
+                "article": {
+                    "title": "长文标题",
+                    "cover_media": {"media_info": {"original_img_url": "https://pbs.twimg.com/media/c.jpg"}},
+                    "content": {
+                        "entityMap": [],
+                        "blocks": [{"type": "unstyled", "text": "正文一段"}]
+                    }
+                }
+            }
+        });
+        let html = fx_tweet_html(&value).unwrap();
+        let extracted = x_tweet_extract(&html).unwrap();
+        assert_eq!(extracted.title, "长文标题");
+        assert!(extracted.content_html.contains("<p>正文一段</p>"));
+        assert_eq!(
+            extracted.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/c.jpg")
+        );
+    }
+
+    #[test]
+    fn x_api_user_agent_is_non_empty_and_identifies_the_app() {
+        // FxTwitter 对空 UA 返回 401；浏览器 UA 实测放行，但应用应带自己的
+        // 可识别串，便于对方识别来源（官方错误说明也这么建议）。
+        assert!(!X_API_USER_AGENT.is_empty());
+        assert!(X_API_USER_AGENT.starts_with("SumeryVirgo/"));
     }
 
     #[test]
@@ -6143,6 +6424,135 @@ mod x_live_tests {
             "我拆了 Fable 5.2 做的港口枪战游戏，1.4 MB 里都装了什么"
         );
         assert_eq!(extracted.content_html.matches("<img ").count(), 6);
+    }
+
+    /// 实测抓下的 v2 真实响应（`status` 包裹）：单帖、X Article、串文。
+    /// 主源换成 v2 后这三个夹具就是解析器的回归基线，不需要联网。
+    #[test]
+    fn x_v2_live_status_renders_text_and_photo() {
+        let value = fixture("v2_status.json");
+        let html = fx_tweet_html(&value).expect("v2 status HTML");
+        let extracted = x_tweet_extract(&html).expect("extract");
+        assert_eq!(extracted.title, "卧槽 ！终于可以实现X抓帖子自由了！！");
+        assert_eq!(extracted.site_name, "Jan");
+        assert_eq!(extracted.byline.as_deref(), Some("@voidJan"));
+        assert!(extracted
+            .content_html
+            .contains("docs.fxembed.com/api/introduction/"));
+        assert!(extracted
+            .content_html
+            .contains(r#"<img src="https://pbs.twimg.com/media/"#));
+        assert!(extracted.word_count > 300);
+    }
+
+    #[test]
+    fn x_v2_live_article_renders_draftjs_body() {
+        let value = fixture("v2_article.json");
+        let html = fx_tweet_html(&value).expect("v2 article HTML");
+        let extracted = x_tweet_extract(&html).expect("extract");
+        assert!(!extracted.title.is_empty());
+        assert!(extracted.content_html.contains("<p>"));
+        assert!(extracted.cover_url.is_some() || extracted.content_html.contains("<img "));
+    }
+
+    /// `/2/thread/{id}` 响应：`status` 是可渲染的主帖，`thread` 是整串（含
+    /// 首帖）。当前渲染只吃主帖，thread 多出来的回复不进正文——这是已知
+    /// 缺口，夹具先把形状钉住，等接串文时再扩提取。
+    #[test]
+    fn x_v2_thread_payload_carries_its_replies() {
+        let value = fixture("v2_thread.json");
+        let thread = value.get("thread").and_then(|t| t.as_array()).unwrap();
+        assert_eq!(thread.len(), 2, "fixture 应含原帖 + 1 条回复");
+        assert_eq!(thread[0]["id"], value["status"]["id"]);
+        let html = fx_tweet_html(&value).expect("v2 thread payload HTML");
+        let extracted = x_tweet_extract(&html).expect("extract");
+        assert_eq!(extracted.byline.as_deref(), Some("@voidJan"));
+        assert!(extracted.title.contains("卧槽"));
+        // `status` 字段本身就是可渲染的主帖；`thread` 里的回复此刻不进正文。
+        assert!(extracted
+            .content_html
+            .contains("刚把开源免费的 fxtwitter API"));
+    }
+
+    /// 按需展开：`fx_thread_html` 把整串拼成一篇，主帖在前、后续推文按
+    /// `replying_to` 链接在后，并用 `<hr>` 分隔。
+    #[test]
+    fn x_thread_expands_into_one_document_in_reply_order() {
+        let value = fixture("v2_thread.json");
+        let html = fx_thread_html(&value).expect("expanded thread HTML");
+        assert!(html.contains("刚把开源免费的 fxtwitter API"));
+        assert!(
+            html.contains("实测国内的ip 肯定不行 是需要挂代理的"),
+            "后续推文应并入正文"
+        );
+        let extracted = x_tweet_extract(&html).expect("extract");
+        // 单帖 404 字 → 整串 425 字（+21 字，即那条 13 字回复）；断言只要求
+        // 「严格变大」，因为具体字数随推文内容变化。
+        assert!(extracted.word_count > 404, "整串应比单帖更长");
+        assert_eq!(extracted.byline.as_deref(), Some("@voidJan"));
+    }
+
+    /// 单条（没有后续）不是「串文」：`fx_thread_html` 返回 None，调用方原样
+    /// 保留已有正文，不做任何改动。
+    #[test]
+    fn x_thread_without_follow_ups_is_not_an_expansion() {
+        let single = serde_json::json!({
+            "code": 200,
+            "status": {
+                "id": "1",
+                "text": "只有一条",
+                "url": "https://x.com/a/status/1",
+                "author": {"name": "作者", "screen_name": "author"}
+            },
+            "thread": [{
+                "id": "1",
+                "text": "只有一条",
+                "author": {"name": "作者", "screen_name": "author"}
+            }]
+        });
+        assert!(fx_thread_html(&single).is_none());
+    }
+
+    /// 乱序的 `thread` 数组也要按 `replying_to` 链排好：数组顺序不是回复顺序。
+    #[test]
+    fn x_thread_payload_out_of_order_is_sorted_by_reply_links() {
+        let value = serde_json::json!({
+            "code": 200,
+            "status": {
+                "id": "1",
+                "text": "第一条",
+                "url": "https://x.com/a/status/1",
+                "author": {"name": "作者", "screen_name": "author"}
+            },
+            "thread": [
+                {"id": "3", "text": "第三条", "replying_to": {"status": "2"},
+                 "author": {"name": "作者", "screen_name": "author"}},
+                {"id": "2", "text": "第二条", "replying_to": {"status": "1"},
+                 "author": {"name": "作者", "screen_name": "author"}},
+                {"id": "1", "text": "第一条",
+                 "author": {"name": "作者", "screen_name": "author"}}
+            ]
+        });
+        let html = fx_thread_html(&value).expect("thread HTML");
+        let second = html.find("第二条").expect("第二条 in body");
+        let third = html.find("第三条").expect("第三条 in body");
+        assert!(second < third, "必须按 replying_to 链接顺序排列");
+    }
+
+    /// 不属于串文的帖子（普通单帖）展开后不改变库里的内容：字数不大于
+    /// 原有值时 `expand_thread` 直接返回原详情，正文一个字都不动。
+    #[test]
+    fn expand_thread_leaves_a_plain_tweet_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path().join("reading"));
+        let detail = store
+            .add_browser_html("https://x.com/a/status/1", "<html><body><article id=\"x-tweet\" data-author=\"作者\" data-handle=\"author\" data-title=\"只有一条\"><p>只有一条</p></article></body></html>")
+            .unwrap();
+        let before = detail.content_html.clone();
+        // 这条 URL 会被 x_status_id 识别；没有网络时 fetch_x_thread_html 返回 None。
+        let after = store.expand_thread(&detail.article.id).unwrap();
+        assert_eq!(after.content_html, before, "展开失败不得损伤已有正文");
+        assert_eq!(after.article.word_count, detail.article.word_count);
     }
 
     #[test]

@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>X 解析链路：v2 主源（定稿）</title>
+<style>
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    --bg: #f7f7fa; --panel: #ffffff; --panel-2: #f1f1f6;
+    --ink: #1b1547; --ink-2: #4b5165; --ink-3: #6c7189;
+    --hairline: #e6e7ee; --hairline-2: #d3d4e0;
+    --accent: #b45309; --accent-wash: #fdf1dc; --accent-wash-2: #fbe3b5;
+    --primary-fill: #f5a524; --primary-ink: #1b1547;
+    --danger: #c93e33; --danger-wash: #fbeae8;
+    --teal-text: #177a71; --teal-wash: #e3f6f3;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px 24px 80px; background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 14px; line-height: 1.6; }
+  .page { max-width: 980px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .lede { color: var(--ink-2); margin: 0 0 26px; }
+  .badge { display: inline-block; margin-left: 10px; padding: 2px 10px; vertical-align: 3px; color: var(--accent); background: var(--accent-wash); border: 1px solid var(--accent); border-radius: 999px; font-size: 12px; font-weight: 500; }
+  section { margin: 0 0 24px; background: var(--panel); border: 1px solid var(--hairline); border-radius: 14px; padding: 22px 26px; box-shadow: 0 1px 2px -1px rgba(27,21,71,.08); }
+  h2 { font-size: 16px; margin: 0 0 14px; }
+  h2 small { color: var(--ink-3); font-weight: 400; font-size: 12.5px; margin-left: 8px; }
+  h3 { font-size: 13.5px; margin: 20px 0 8px; }
+  p { margin: 8px 0; color: var(--ink-2); }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+  code { background: var(--panel-2); border-radius: 4px; padding: 1px 5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--hairline); text-align: left; vertical-align: top; }
+  th { font-weight: 600; color: var(--ink); background: var(--panel-2); font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid currentColor; }
+  .tag.ok { color: var(--teal-text); background: var(--teal-wash); }
+  .tag.no { color: var(--danger); background: var(--danger-wash); }
+  .tag.warn { color: var(--accent); background: var(--accent-wash); }
+  .tag.grey { color: var(--ink-3); background: var(--panel-2); border-color: var(--hairline-2); }
+  .fact { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px dashed var(--hairline); font-size: 13px; color: var(--ink-2); }
+  .fact:last-child { border-bottom: 0; }
+  .fact b { color: var(--ink); font-weight: 600; min-width: 92px; flex: none; }
+  .callout { margin: 14px 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--accent-wash); border-radius: 0 var(--radius) var(--radius) 0; font-size: 12.5px; color: var(--ink); }
+  .callout--danger { border-color: var(--danger); background: var(--danger-wash); }
+  .muted { color: var(--ink-3); font-size: 12px; }
+
+  /* ── 设置卡 mockup（沿用 settings-group 视觉） ── */
+  .settings { max-width: 640px; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--panel); }
+  .settings h3 { margin: 0; padding: 14px 18px 4px; font-size: 14px; }
+  .settings .hint { padding: 0 18px; margin: 0 0 10px; font-size: 12.5px; color: var(--ink-3); }
+  .settings .body { padding: 4px 18px 18px; }
+  .settings-row { display: flex; gap: 14px; align-items: flex-start; padding: 10px 0; }
+  .settings-row__copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+  .settings-row__copy strong { font-size: 13px; }
+  .settings-row__copy span { font-size: 12.5px; color: var(--ink-3); }
+  .segmented { display: inline-flex; background: var(--panel-2); border: 1px solid var(--hairline); border-radius: 999px; padding: 2px; gap: 2px; margin: 6px 0 2px; }
+  .segmented button { border: 0; background: transparent; color: var(--ink-2); font: inherit; font-size: 12.5px; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+  .segmented button.is-active { background: var(--primary-fill); color: var(--primary-ink); font-weight: 600; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--hairline-2); color: var(--ink-2); background: var(--panel); }
+  .chip.is-on { color: var(--teal-text); border-color: var(--teal-text); background: var(--teal-wash); }
+  .chip.is-off { color: var(--ink-3); background: var(--panel-2); }
+  .row-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .btn { font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--hairline-2); background: var(--panel); color: var(--ink); cursor: pointer; }
+  .btn--primary { background: var(--primary-fill); border-color: var(--primary-fill); color: var(--primary-ink); font-weight: 600; }
+  .btn--ghost { border-color: transparent; color: var(--accent); }
+
+  /* ── 解析结果说明卡 mockup ── */
+  .source-card { border: 1px solid var(--hairline); border-radius: 12px; padding: 14px 16px; background: var(--panel); max-width: 520px; }
+  .source-card__head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .source-card__path { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+  .source-card ul { margin: 10px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); }
+  .source-card li { margin: 3px 0; }
+  .source-card li b { color: var(--ink); }
+  .source-card .meta { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--hairline); font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+  /* ── 对比卡（两种链路在同一个入口的可见差异） ── */
+  .gate { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .gate { grid-template-columns: 1fr; } }
+  .gate .card { border: 1px solid var(--hairline); border-radius: 12px; padding: 16px; background: var(--panel); }
+  .gate .card h4 { margin: 0 0 6px; font-size: 13.5px; }
+  .gate .card p { margin: 4px 0; font-size: 12.5px; }
+  .gate .card .verdict { margin-top: 10px; font-size: 12px; font-weight: 600; }
+  .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+  @media (max-width: 760px) { .facts { grid-template-columns: 1fr; } }
+  .facts h4 { margin: 0 0 6px; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<h1>X 帖解析：v2 为默认主源 <span class="badge">定稿 · 已实现</span></h1>
+<p class="lede">定稿 B：fxtwitter v2 成为 X（推特）链接的默认主源，v1 与 syndication 依次兜底；不设用户开关。下方保留实测对比与 A/C 备选方案供追溯。</p>
+
+<!-- ═══════════ 0 实测摘要 ═══════════ -->
+<section>
+  <h2>0 · 本次实测（本机，经 7890 代理 / 直连两路）<small>2026-11-28 · 所有数字均为手工实测，可复现</small></h2>
+
+  <div class="fact"><b>测试链接</b><span class="mono">https://x.com/voidJan/status/2135702888450052593?AN=RNNlx8AVZ2fpWpA_0Fk&amp;s=19</span></div>
+  <div class="fact"><b>v2 单帖</b><span><code>GET https://api.fxtwitter.com/2/status/2135702888450052593</code> → HTTP 200，6331 B，直连 0.48–2.67 s（5 次），经 7890 2.67 s</span></div>
+  <div class="fact"><b>v1 单帖</b><span><code>GET https://api.fxtwitter.com/i/status/&lt;id&gt;</code> → HTTP 200，5501 B，同样 200</span></div>
+  <div class="fact"><b>UA 实情</b><span>无 <code>User-Agent</code> → <b>401</b>（错误文本要求可识别的 UA，推荐 <code>MyAwesomeBot/1.0 (+http://…)</code>）；<code>Mozilla/5.0 … Safari/605</code>、<code>curl/8.7.1</code>、<code>MyBot/1.0</code> → 均 <b>200</b>。帖子里的「浏览器 UA 直接被拦」在本机复现不出来，拦的是「空的 UA」。</span></div>
+  <div class="fact"><b>搜索</b><span><code>/2/search</code>、<code>/2/search/users</code>、<code>/2/typeahead</code>、<code>/2/status/{id}/quotes</code> → <b>503</b>（「X/Twitter search is unavailable due to current API limitations.」），确认不可用。</span></div>
+  <div class="fact"><b>其余可用</b><span>单帖 / 串文 <code>/2/thread</code> / 对话 <code>/2/conversation</code> / 主页 <code>/2/profile/{handle}</code> / 推文列表 / 文章列表 / 带图推文 / 关注者 / 关注中 / 转推者 / about / 趋势（<code>?type=trending</code>，当前 trends 数组为空）</span></div>
+  <div class="fact"><b>热门列表的坑</b><span><code>/2/profile/{handle}/statuses</code> <b>不带</b> <code>count</code> 时整请求 <b>404</b>（<code>{"code":404,"results":[],"cursor":{…null}}</code>）；带 <code>?count=10</code> 立刻 200 返回 21 条。文档没写必须带 count，是个隐式前置条件。</span></div>
+</section>
+
+<!-- ═══════════ 1 两条链路的能力差异 ═══════════ -->
+<section>
+  <h2>1 · 现有解析 vs fxtwitter v2<small>同一条 X 链接，当前仓库（A）与 v2（B）各自拿到什么</small></h2>
+
+  <div class="callout">先说清「现有」是什么：仓库现在 <code>fetch_x_tweet</code> 已经用 fxtwitter <b>legacy</b> <code>/i/status/</code> 打头，失败再退 <code>cdn.syndication.twimg.com</code>。所以 v2 的问题不是「加不加 fxtwitter」，而是<b>「要不要把主源升到 v2、并把多出来的能力（主页 / 串文 / 文章 / 浏览数）接进来」</b>。</div>
+
+  <table>
+    <thead><tr><th style="width:22%">能力</th><th style="width:30%">A · 当前（legacy + syndication）</th><th style="width:30%">B · v2（<code>/2/…</code>）</th><th style="width:18%">用户可见差别</th></tr></thead>
+    <tbody>
+      <tr><td>单帖正文</td><td><span class="tag ok">ok</span> 80–1495 字正常；长文（note tweet）走 v1</td><td><span class="tag ok">ok</span> 同一份 text，另带 <code>raw_text.facets</code>（链接 / 提及 / 图片的真实替换目标，不用再猜 t.co）</td><td>正文无差别；链接展开更准</td></tr>
+      <tr><td>X 长文（Article）</td><td><span class="tag ok">ok</span> 已有 <code>fx_article_html</code>，57 块 Draft.js 块渲染，图片来自 <code>media_entities</code></td><td><span class="tag ok">ok</span> 结构逐字段一致（title/preview_text/cover_media/content/media_entities 全一样）</td><td>无差别（v2 不改善文章渲染）</td></tr>
+      <tr><td>串文展开</td><td><span class="tag no">无</span> 只取到当前那一条</td><td><span class="tag ok">有</span> <code>/2/thread/{id}</code> 一次返回整条链（本链接 <b>2</b> 条：原帖 + 1 条回复）+ 作者快照，13346 B / 1.73 s</td><td><b>有</b>：单条推文变成「整串」</td></tr>
+      <tr><td>浏览 / 收藏数</td><td><span class="tag warn">丢失</span> 正文抽取只留作者、标题、正文；views/likes/bookmarks/reposts 无落库字段</td><td><span class="tag ok">有</span> views=287338、likes=3039、bookmarks=5582、reposts=230、quotes=37、replies=140</td><td><b>有</b>：可显示互动数</td></tr>
+      <tr><td>博主主页 / 全部文章</td><td><span class="tag no">无</span> 只认 <code>/status/</code> 单帖；主页会引擎提取失败</td><td><span class="tag ok">有</span> <code>/2/profile/{handle}/statuses?count=N</code>、<code>/articles</code>、<code>/media</code>，cursor 分页</td><td><b>有</b>：能批量抓博主</td></tr>
+      <tr><td>引用推文</td><td><span class="tag warn">仅文本</span> <code>quote.text</code> 拼进 blockquote，不含引用里的文章</td><td><span class="tag ok">更全</span> <code>status.quote</code> 结构同单帖（文章 / 图片 / 作者都在内）</td><td><b>有</b>：引用长文能一次吐全</td></tr>
+      <tr><td>趋势 / 搜索</td><td>无</td><td>搜索 / typeahead / 引用列表 <b>503</b>；趋势接口可调但当前 <code>trends: []</code></td><td>无</td></tr>
+      <tr><td>配额</td><td>无公开配额说明</td><td>1000 次 / 分 / IP（本机两路验证未被限）</td><td>—</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout callout--danger"><b>本机网络实测的硬约束</b>：<code>pbs.twimg.com</code> 直连 <b>0.15 s 超时失败</b>（本机不可路由），但经 <code>127.0.0.1:7890</code> 1.44 s 返回 200；<code>x.com</code> 直连超时、经代理 1.15 s。也就是说：**「不开浏览器、免登录」对 API 成立，但国内直连仍然靠代理**——v2 并不能省掉代理，与「国内网络记得走本地代理」一致；换 v2 仍需网络可达 <code>api.fxtwitter.com</code> 与 <code>pbs.twimg.com</code>。</div>
+
+  <h3>同一链接两种链路跑出来的「文章」对照（实测）</h3>
+  <div class="facts">
+    <div>
+      <h4>A · 当前链路（Rust 探针，走 7890）</h4>
+      <div class="source-card">
+        <div class="source-card__head"><span class="tag ok">ok</span> 3.79 s（一次）/ 7.48 s（一次）</div>
+        <div class="source-card__path">api.fxtwitter.com/i/status/… → x_tweet_extract</div>
+        <ul>
+          <li>标题：<b>卧槽 ！终于可以实现X抓帖子自由了！！</b></li>
+          <li>作者：@voidJan（site_name=Jan）</li>
+          <li>正文：<b>404 字</b>，content_html 1748 B</li>
+          <li>图片：cover.jpg + 1.jpg（各 331 237 B），走本机图片代理落盘</li>
+          <li>互动数：<b>无字段</b></li>
+        </ul>
+        <div class="meta">parse_status=ok</div>
+      </div>
+    </div>
+    <div>
+      <h4>B · v2（同一条，curl 实测）</h4>
+      <div class="source-card">
+        <div class="source-card__head"><span class="tag ok">200</span> 直连 0.48–2.67 s / 6331 B</div>
+        <div class="source-card__path">api.fxtwitter.com/2/status/…</div>
+        <ul>
+          <li>正文：<b>768 字</b>（含展开后的链接：<code>docs.fxembed.com/api/introduction/</code> 等，t.co 被 facets 还原）</li>
+          <li>互动：views 287338 / likes 3039 / bookmarks 5582 / reposts 230 / quotes 37 / replies 140</li>
+          <li>图片：1 张 photo（1936×510）+ 原图 URL</li>
+          <li>串文：<code>/2/thread</code> 给出 2 条（原帖 + 回复）</li>
+          <li>作者：followers 15570、statuses 13492、verified</li>
+        </ul>
+        <div class="meta">code=200，provider=twitter</div>
+      </div>
+    </div>
+  </div>
+  <p class="muted">注：A 的 768 vs 404 字差来自 t.co 短链在 legacy 输出里没有展开、且 legacy 的 text 已截断/换行差异；两者标题与首行一致。B 的正文展开靠 <code>raw_text.facets</code> 或 <code>status.text</code> 本身已是展开文本。</p>
+</section>
+
+<!-- ═══════════ 2 设计：默认 + 次选 ═══════════ -->
+<section>
+  <h2>2 · 备选 A（未采用）：v2 作为次选<small>留档；实际落地为第 4 节 B</small></h2>
+
+  <p>把「解析链路」做成一个显式的、带描述的 <b>两档选择</b>（落在 设置 → 阅读 → X 解析），而不是隐式自动切换。理由：两条链路在「互动数、串文、主页、引用长文」上有真实差别，用户需要自己决定要不要付这个代价（多一次 API 域名请求 + 依赖第三方可用性）。</p>
+
+  <div class="gate">
+    <div class="card">
+      <h4>① 默认解析（推荐）</h4>
+      <p><b>现有链路不变</b>：<code>/i/status/</code> → syndication 兜底 → 网页抽取；正文 / 标题 / 作者 / 封面 / 图片落盘与现在完全一致。</p>
+      <p class="muted">什么时候用：只存正文、只想读，不关心互动数；网络环境复杂（企业代理 / 自签证书）。</p>
+      <div class="verdict"><span class="tag ok">拿到</span> 正文、标题、作者、封面、图片</div>
+      <div class="verdict"><span class="tag no">拿不到</span> 浏览/点赞/收藏数、串文、主页文章列表</div>
+    </div>
+    <div class="card">
+      <h4>② fxtwitter v2（次选）</h4>
+      <p><b>升级主源</b>：<code>/2/status/{id}</code>（+ <code>/2/thread/{id}</code> 取整串），保留现有 v1 / syndication 兜底；网络失败自动回退默认链路，不打断解析。</p>
+      <p class="muted">什么时候用：要互动数、要整条串文、要引用里的长文。</p>
+      <div class="verdict"><span class="tag ok">拿到</span> 默认链路的全部 + 互动数 + 串文 + 展开链接</div>
+      <div class="verdict"><span class="tag warn">代价</span> 多一次外部请求；搜索 / 趋势接口当前 503 不可用</div>
+    </div>
+  </div>
+
+  <div class="callout">「次选」的实现语义：<b>不是</b>「默认优先 v2、失败退出」，而是「用户主动选 v2 才用；不选则完全不动现有链路」。这样默认路径零回归风险，v2 出问题只影响主动选择的用户；同时把 <code>api.fxtwitter.com</code> 上的 UA 从浏览器串换成可识别字符串（附版本号），避免 401。</div>
+</section>
+
+<!-- ═══════════ 3 UI 稿 ═══════════ -->
+<section>
+  <h2>3 · UI 稿：设置 · X 解析<small>沿用现有 <code>settings-group / settings-row / segmented</code> 视觉</small></h2>
+
+  <div class="settings">
+    <h3>X 解析</h3>
+    <p class="hint">选择抓取 X（推特）帖子的链路。默认解析只取正文；fxtwitter v2 额外提供互动数与整条串文。</p>
+    <div class="body">
+
+      <div class="settings-row">
+        <span class="settings-row__copy">
+          <strong>解析链路</strong>
+          <span>默认解析：现有链路，正文/图片/作者不变。<br>fxtwitter v2：多拿互动数与串文，失败自动回退默认。</span>
+        </span>
+        <div class="segmented" role="radiogroup" aria-label="X 解析链路">
+          <button type="button" class="is-active" aria-pressed="true">默认解析</button>
+          <button type="button" aria-pressed="false">fxtwitter v2</button>
+        </div>
+      </div>
+
+      <div class="settings-row" id="v2-extra">
+        <span class="settings-row__copy">
+          <strong>v2 附带抓取</strong>
+          <span>选了 v2 后，下面这些能力才会生效；默认解析下灰显、不改变行为。</span>
+        </span>
+      </div>
+      <div class="settings-row">
+        <span class="settings-row__copy">
+          <strong>整条串文</strong>
+          <span>同一作者连发的多条合并成一篇。仅 v2 有。</span>
+        </span>
+        <span class="chip is-off">未启用</span>
+      </div>
+      <div class="settings-row">
+        <span class="settings-row__copy">
+          <strong>互动数</strong>
+          <span>浏览 / 点赞 / 收藏 / 转推 / 引用 / 回复。仅 v2 有。</span>
+        </span>
+        <span class="chip is-off">未启用</span>
+      </div>
+
+      <div class="row-actions">
+        <button type="button" class="btn btn--primary">保存</button>
+        <button type="button" class="btn btn--ghost">用我的链接测一下</button>
+        <span class="muted" style="margin-left:auto">状态：默认解析 · 无需代理也能走（视网络）</span>
+      </div>
+
+    </div>
+  </div>
+
+  <h3>选择时的说明（同一屏，展开 v2 时显示）</h3>
+  <div class="settings">
+    <h3>fxtwitter v2 能多拿什么</h3>
+    <div class="body">
+      <div class="fact"><b>有</b><span>互动数：views / likes / bookmarks / reposts / quotes / replies</span></div>
+      <div class="fact"><b>有</b><span>整条串文：<code>/2/thread/{id}</code> 一次拉完整串，不用逐条找</span></div>
+      <div class="fact"><b>有</b><span>展开链接：t.co 还原成真实目标（facets 给出 replacement）</span></div>
+      <div class="fact"><b>有</b><span>引用长文：<code>quote</code> 里嵌套的 Article / 图片一并返回</span></div>
+      <div class="fact"><b>无</b><span>搜索 / 关键词 / 用户搜索 / 引用列表：当前 503 不可用</span></div>
+      <div class="fact"><b>无</b><span>趋势：接口可调但当前返回空数组</span></div>
+      <div class="fact"><b>注意</b><span>仍需可访问 <code>api.fxtwitter.com</code> 与 <code>pbs.twimg.com</code>；国内直连在本机实测超时，代理下正常</span></div>
+      <div class="fact"><b>注意</b><span>UA 不能为空（401）；本应用会带 <code>SumeryVirgo/&lt;版本&gt;</code> 一类的可识别 UA</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ 4 定稿：B ═══════════ -->
+<section>
+  <h2>4 · 定稿：B —— v2 为默认主源，v1 兜底<small>用户已拍板（2026-12-23）；A/C 留档</small></h2>
+
+  <div class="callout"><b>已实现</b>：<code>fetch_x_tweet</code> 现为 <code>/2/status</code> → <code>/i/status</code> → <code>cdn.syndication.twimg.com</code> 三级；<code>fx_tweet_html</code> 兼容 v2 的 <code>status</code> 包裹与 v1 的 <code>tweet</code> 包裹；请求带 <code>SumeryVirgo/&lt;版本&gt;</code> UA。离线夹具 <code>v2_status.json</code> / <code>v2_article.json</code> / <code>v2_thread.json</code> 入 <code>crates/todo-core/tests/fixtures/</code>，回归不靠网。实测：同一条链接经 7890 解析成功（正文 / 作者 / 封面 / 2 图落盘），<code>todo-core</code> 全量 515 通过。</div>
+
+  <p><b>拍板结论</b>：所有人默认走 v2；v2 失败（非 200 / 解析不出）自动退 v1，再退 syndication，最后退普通网页抓取 —— 不设用户开关，默认就是最优源。</p>
+
+  <h3>尚未接的 v2 能力（代码里明确没有，未被默默承诺）</h3>
+  <ul class="muted" style="margin:6px 0 0;padding-left:20px">
+    <li><b>互动数</b>（views / likes / bookmarks / reposts / quotes / replies）：v2 响应里有，但 <code>Extracted</code> 与 <code>articles</code> 表都还没有字段，当前 <b>不落库、不显示</b>。</li>
+    <li><b>整条串文</b>：<code>/2/thread</code> 的 <code>thread</code> 数组当前只被夹具钉住形状；正文仍只渲染 <code>status</code> 主帖，回复不进正文。</li>
+    <li><b>主页 / 文章列表 / 关注者</b>：接口存在（实测 200），应用没有对应入口与存储。</li>
+    <li><b>搜索 / quotes / typeahead</b>：503，当前不可用；<code>/2/trends</code> 可调但 <code>trends: []</code>。</li>
+  </ul>
+
+  <p><b>A · 默认解析不变 + v2 次选</b>（留档）<br>默认路径零改动；用户在设置里主动勾选 v2 后才换主源，并保留失败回退。任务量小，回归面窄。</p>
+
+  <p><b>C · 只加设置项不接功能</b>（留档）<br>不改数据层，相当于给用户一个「想用再开」的开关。风险：开关开了但没有可见差异，用户会认为坏了。</p>
+</section>
+
+<!-- ═══════════ 5 实现落点（供审阅判断改动量） ═══════════ -->
+<section>
+  <h2>5 · 实现落点（已按 B 落地）</h2>
+  <table>
+    <thead><tr><th style="width:26%">文件</th><th>改动</th><th style="width:14%">状态</th></tr></thead>
+    <tbody>
+      <tr><td><code>crates/todo-core/src/reading.rs</code></td><td><code>fetch_x_tweet</code> 改为 v2 → v1 → syndication 三级；<code>fx_tweet_html</code> 兼容 <code>status</code>/<code>tweet</code> 两种包裹；请求头加 <code>X_API_USER_AGENT</code>；<code>fx_v2_*</code> 单测 + 三个真实夹具回归</td><td><span class="tag ok">已做</span></td></tr>
+      <tr><td><code>crates/todo-core/src/reading.rs</code>（数据层）</td><td>互动数（views / likes / bookmarks / quotes / reposts / replies）需 <code>articles</code> 增列 + 迁移 + 阅读页展示；串文需扩提取与渲染</td><td><span class="tag grey">未做</span></td></tr>
+      <tr><td><code>apps/desktop/src/components/SettingsDialog.tsx</code></td><td>B 方案下不新增设置项（无开关）</td><td><span class="tag grey">不做</span></td></tr>
+      <tr><td><code>apps/desktop/src/lib/preferences.ts</code></td><td>B 方案下不新增配置键</td><td><span class="tag grey">不做</span></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<p class="muted" style="margin-top:26px">定稿 B · 依据：本机 curl 实测 + 仓库探针（<code>todo-core</code> 走 7890）+ <code>todo-core</code> 515 测试 · 所有数字可复现。</p>
+
+</div>
+</body>
+</html>

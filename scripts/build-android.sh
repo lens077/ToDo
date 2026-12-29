@@ -101,7 +101,8 @@ sign_release_apk() {
     "$unsigned_apk"
   "$apksigner_bin" verify --print-certs "$signed"
   (cd "$ROOT" && shasum -a 256 "$signed" > "$signed.sha256")
-  echo "签名完成：$ROOT/$signed（+ $signed.sha256）"
+  # macOS Bash 3.2 may consume adjacent UTF-8 punctuation as part of a variable name.
+  echo "签名完成：${ROOT}/${signed}（+ ${signed}.sha256）"
 }
 
 if [ "$sign_only" = 1 ]; then

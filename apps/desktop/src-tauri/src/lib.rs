@@ -1177,6 +1177,7 @@ pub fn run() {
             reading::reading_annotation_delete,
             reading::reading_update_context,
             reading::reading_refetch,
+            reading::reading_expand_thread,
             reading::reading_resolve_wechat_link,
             reading::reading_take_share_open,
             reading::reading_link_project,

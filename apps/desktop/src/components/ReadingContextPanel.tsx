@@ -95,6 +95,28 @@ export function ReadingContextPanel({ detail, onDetailChanged }: ReadingContextP
   }, [detail.id, onDetailChanged]);
 
 
+  // X（推特）帖子才有串文可展开：只在 URL 确实是 X 链接时显示按钮。
+  const isXStatus = React.useMemo(() => /^https?:\/\/(www\.|mobile\.)?(x|twitter)\.com\/[^/]+\/status\/\d+/.test(detail.url), [detail.url]);
+
+  const expandThread = React.useCallback(async () => {
+    setBusy(true);
+    try {
+      const expanded = await reading.expandThread(detail.id);
+      onDetailChanged(expanded);
+      setContext(expanded.context);
+      setStatus(
+        expanded.word_count > detail.word_count
+          ? `已展开整条串文（${detail.word_count} → ${expanded.word_count} 字）`
+          : '这条推文没有后续串文',
+      );
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }, [detail.id, detail.word_count, onDetailChanged]);
+
   const addLink = React.useCallback(
     async (kind: 'project' | 'task') => {
       const reference = linkDraft.trim();
@@ -155,6 +177,17 @@ export function ReadingContextPanel({ detail, onDetailChanged }: ReadingContextP
           <button type="button" className="rctx__tool" disabled={busy} onClick={() => void refetch()}>
             重新解析
           </button>
+          {isXStatus && (
+            <button
+              type="button"
+              className="rctx__tool"
+              disabled={busy}
+              onClick={() => void expandThread()}
+              title="按需展开这条推文所在的整条串文（多一次请求，只在需要时使用）"
+            >
+              展开串文
+            </button>
+          )}
         </div>
       </div>
       {expanded && (

@@ -752,6 +752,14 @@ export const reading = {
     return found;
   },
 
+  /** 按需展开 X（推特）串文：多拉一次 /2/thread，把后续推文并进正文。 */
+  async expandThread(id: string): Promise<ReadingArticleDetail> {
+    if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_expand_thread', { id });
+    const found = mockFind(id);
+    found.context.parse_status = 'ok';
+    return found;
+  },
+
   async linkProject(id: string, projectRef: string, label: string): Promise<ReadingArticleDetail> {
     if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_link_project', { id, projectRef, label });
     const found = mockFind(id);

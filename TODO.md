@@ -16,7 +16,7 @@ columns:
 ## Todo
 
 - [ ] build-android：构建后自动签名，产物落 dist/（一条命令产出可真机安装的 APK） <!--t:zrbbly--> #desktop #build !2
-      ↳ 2026-11-28 完成：`scripts/build-android.sh` 在 `tauri android build` 之后自动用 debug keystore（`~/.android/debug.keystore`，alias `androiddebugkey`）做 apksigner 签名——tauri 产出的 `app-universal-release-unsigned.apk` 无任何签名，Android 7+ 安装直接报「损坏」；签名产物按 `tauri.conf.json` 版本号命名为 `dist/virgo-<版本>-arm64-release-signed.apk` 并生成 `.sha256`。apksigner 按 `ANDROID_HOME`/`ANDROID_SDK_ROOT`/常见安装路径自动定位（取 build-tools 最高版本）；新增 `--sign-only` 跳过构建直接给已有未签名包补签名；`--debug` 构建由 gradle 自签名，跳过本步骤。Makefile `build-android` 目标注释同步更新。验证：`--sign-only` 实测签名+verify 通过；`make build-android` 端到端见 docs/verification-log.md。 <!--n:zrbbly-->
+      ↳ 2026-11-28 完成：`scripts/build-android.sh` 在 `tauri android build` 之后自动用 debug keystore（`~/.android/debug.keystore`，alias `androiddebugkey`）做 apksigner 签名——tauri 产出的 `app-universal-release-unsigned.apk` 无任何签名，Android 7+ 安装直接报「损坏」；签名产物按 `tauri.conf.json` 版本号命名为 `dist/virgo-<版本>-arm64-release-signed.apk` 并生成 `.sha256`。apksigner 按 `ANDROID_HOME`/`ANDROID_SDK_ROOT`/常见安装路径自动定位（取 build-tools 最高版本）；新增 `--sign-only` 跳过构建直接给已有未签名包补签名；`--debug` 构建由 gradle 自签名，跳过本步骤。Makefile `build-android` 目标注释同步更新。验证：`--sign-only` 实测签名+verify 通过；`make build-android` 端到端见 docs/verification-log.md。2026-12-29 修复 macOS Bash 3.2 在 `set -u` 下误解析 `$signed（` 的收尾报错，完整 `make build-android` exit 0，APK SHA-256 校验通过、v2/v3 签名通过、仅 arm64-v8a；真机安装尚未复验。 <!--n:zrbbly-->
 - [ ] 人工验收原生文件选择器打开项目 <!--t:p7v2ld--> #desktop #manual !1 ^2000
 - [ ] 人工验收外部编辑后界面刷新 <!--t:w8s5rt--> #desktop #manual !1 ^4000
 - [ ] 按既定触发条件让 todo serve 与桌面端使用 SQLite 投影 <!--t:b6r1vy--> #cli #perf !3 ^8000
@@ -160,6 +160,8 @@ columns:
       ↳ YAML 锚点/别名/标签只读；真实 ~/.agents/skills 只读扫描 672 md / 79 SKILL.md 并完成临时副本 save/restore 逐字节一致。 <!--n:3b15ut-->
 - [ ] Project Intelligence 重实施 Step 0：恢复设计基线与现状审计（任务书 tasks/project-intelligence-reimplementation-brief.md） <!--t:q21uqf--> #process #docs !1
       ↳ 2026-12-18 归档 plan/ 六份历史资料（不执行重实施）：①project-intelligence-v1-v1.1-decision-review.html（与 (1) 副本逐字节相同）→ docs/project-intelligence/project-intelligence-v1-v1.1-decision-review.html；②粘贴的 Markdown (1)(2).md（Q21–Q30 只读技术核对）→ docs/project-intelligence/project-intelligence-q21-q30-technical-audit.md；③Virgo-Project-Intelligence-Agent-Recovery-and-Reimplementation-Brief.md → tasks/project-intelligence-reimplementation-brief.md（与既有 investigation-brief 同目录）；④index(1).html 与 virgo-project-contract-spec/index.html 逐字节相同、⑤project-intelligence-v1-final-agent-execution-plan.html 与 docs/project-intelligence/ 同名文件逐字节相同，两份重复副本随 plan/ 一并清除。Q31–Q47 材料不在仓库内（UNKNOWN）；brief 提到的 粘贴的文本 txt 亦未提供。核对发现：仓库已有 intelligence 代码（crates/todo-core/src/intelligence/、tests/intelligence_e2e.rs、todo audit 子命令、IntelligenceView），但 TODO.md/verification-log 零提及，且 ADR-030 写“Deferred（未启动）”与 architecture/data-model 状态行“Phase 1A–1G 已实现”矛盾——属重实施 Step 0 的审计对象，本轮未核实。 <!--n:q21uqf-->
+- [ ] 阅读：X（推特）v2 主源 + 按需展开串文（核心实现，真实网络/桌面待验） <!--t:3z7lvv--> #reading #desktop !2
+      ↳ 2026-12-23–25 核心实现：① fetch_x_tweet 改为 /2/status → /i/status → syndication 三级，请求带 SumeryVirgo/<版本> UA，fx_tweet_html 兼容 v2 status 与 v1 tweet 包裹；②新增 expand_thread + reading_expand_thread 命令 + 收件箱「展开串文」按钮，/2/thread 按 replying_to 排序合并后续推文；③离线夹具 v2_status/v2_article/v2_thread.json + 设计稿 docs/design/x-link-source-design.html。2026-12-29 复核：cargo test -p todo-core 519 passed、make check-quick 绿（166s）；互动数落库/主页入口仍未做。17:56 用户授权入库及客户端打包；聚焦测试83通过/7忽略，真实网络/桌面尚待验。 <!--n:3z7lvv-->
 
 ## Doing
 - [ ] 人工验收看板任务写回 TODO.md <!--t:h4m9zc--> #desktop #manual !1 ^3000

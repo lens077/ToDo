@@ -513,6 +513,22 @@ pub async fn reading_refetch(
         .map_err(|error| error.to_string())
 }
 
+/// Expands an X（推特）串文 on demand: fetches the whole thread and merges the
+/// follow-up tweets into the stored body. Deliberately NOT part of parsing —
+/// it costs an extra request and most tweets have no thread, so it only runs
+/// when the user asks for it. A tweet with no thread leaves the article as-is.
+#[tauri::command]
+pub async fn reading_expand_thread(
+    state: State<'_, ReadingState>,
+    id: String,
+) -> Result<ReadingArticleDetail, String> {
+    let store = state.store()?;
+    tauri::async_runtime::spawn_blocking(move || store.expand_thread(&id))
+        .await
+        .map_err(|error| format!("展开串文任务中断：{error}"))?
+        .map_err(|error| error.to_string())
+}
+
 /// 点正文里的微信文章内链时，先解析出「公众号名 + 标题」给确认弹窗展示。
 /// 只读不落库；抓取走阻塞池，避免卡住 UI 线程。
 #[tauri::command]

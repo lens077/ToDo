@@ -1560,3 +1560,17 @@ file=…/images/<id>/cover.jpg size=843848
 4. **复核发现（未核实，留给 Step 0）**：`crates/todo-core/src/intelligence/`（15 个文件）随 `8175f80`（2026-11-28）入库，但 `TODO.md` 无对应条目、`verification-log` 无对应记录；`docs/project-intelligence/project-intelligence-adr.md` ADR-030 写「Deferred（未启动）」，同目录 architecture / data-model / migration-plan / test-plan 状态行写「Phase 1A–1G 已实现」，两者矛盾；工作区已有的 `apps/desktop/e2e/intelligence.spec.ts` 与 `git diff`（ADR 增 ADR-043/D25、migration-plan/test-plan 状态更新）属于 Phase 1G UI e2e 的未入库改动，本轮仅验证其 3 例通过，未判断是否应收口。
 5. **依赖升级复核**：工作区 `apps/desktop/package.json` / `Cargo.toml` 已升至 Tauri 2.13.0、vite 8.4.1、Playwright 1.65.2 等（`TODO.md` `e9zhyn` 文本仍写旧版本）；本轮 verify-quick 与 e2e 全绿，未改动该任务条目。
 6. **未入库**：`.dsh/`、`.specify/`（spec-kit 1.4.5 本机脚手架，2026-11-29）保持未跟踪，不随本次提交。
+
+## 2026-12-29 Android 构建脚本签名收尾修复（zrbbly）
+
+1. 真实根因复现：macOS 自带 Bash 3.2.57 在 `set -u` 下把 `$signed（` 的 UTF-8 标点误当成变量名的一部分，独立最小复现报 `signed�: unbound variable`（exit 127）。Rust、Gradle、APK 签名与 SHA256 生成均已发生；失败在打印提示，不是 SDK、JDK、Rust 或 Gradle 构建失败。
+2. `scripts/build-android.sh` 只把输出行变量改为显式花括号边界并加注释，保持 SDK、ABI、debug keystore、签名规则不变。`/bin/bash -n` 和修复后最小复现均 exit 0。
+3. 真跑 `make build-android` exit 0，完整 Tauri 前端生产构建、Rust aarch64、Gradle APK/AAB、apksigner、SHA256 与最后成功提示均完成。原始日志留本机 `.scratch/android-build-2026-12-29/make-build-android.log`。
+4. `dist/virgo-0.1.2-arm64-release-signed.apk`（21,192,005 bytes）SHA-256 `16fa7dfa366218ba27b29995efcd5d7d7d47b6efa1382df6573a4077e8fe00dc`，`shasum -a 256 -c` OK、`apksigner verify --verbose` V2/V3 true、签名者 1（本机 debug 证书）。`aapt2 dump badging` → package com.sumery.virgo / versionName 0.1.2 / versionCode 1002 / targetSDK 37 / arm64-v8a；ZIP CRC 检查通过且仅该 ABI。
+5. Gradle AAB `apps/desktop/src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab`（11,198,516 bytes），SHA-256 `0ecaafabe97c25856929c16aa07dd0da93006077749e88fa10c887e949c859b6`；ZIP CRC 检查通过、仅 arm64-v8a、无 JAR 签名条目（未签名，不能作商店发布包）。保留 Vite chunk/dynamic-import、Rust 两个 dead_code、AGP/Gradle 废弃和 Java native-access 非阻断警告；未改依赖、未绕过签名、未安装真机、未发布、未 commit/push。详细记录见 `.project/reviews/2026-12-29-android-build-signing.md`。
+
+## 2026-12-29 X v2 与串文发布前验证
+
+- 用户 17:56 授权提交推送 X 核心改动、客户端打包；官网新文案/设计另行审核。
+- 聚焦 83 项通过、7 项忽略；项目合同检查通过。真实 X 网络和原生桌面完整体验未验收。
+- 现有 arm64-v8a APK 内部原生 ELF 与解压后的 Tauri 前端资源确认有 /2/status、/2/thread、reading_expand_thread 和“展开串文”。新旧 APK 签名证书不同，现有用户不能覆盖安装；不替换官网 Android 下载包直至原签名身份或无损迁移明确。
