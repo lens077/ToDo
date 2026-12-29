@@ -11,6 +11,11 @@ set -uo pipefail
 
 root=$(git rev-parse --show-toplevel) || { echo "verify-quick: 不在 git 仓库内" >&2; exit 2; }
 cd "$root" || exit 2
+# Hooks export repository-local Git variables (notably GIT_DIR and GIT_WORK_TREE).
+# Fixture Git commands must resolve their own temporary repositories, never the hook's checkout.
+while IFS= read -r name; do
+  unset "$name"
+done < <(git rev-parse --local-env-vars)
 
 want=${1:-all}
 run_rust=${RUN_RUST:-1}
@@ -55,7 +60,7 @@ report() { # report <名字> <rc> <log>
   if [ "$rc" = 0 ]; then
     echo "✅ $name 绿"
   else
-    echo "❌ $name 红（rc=$rc）——日志尾部 ${tail_lines} 行（完整：$log）："
+    echo "❌ $name 红（rc=${rc}）——日志尾部 ${tail_lines} 行（完整：${log}）："
     tail -n "$tail_lines" "$log" | sed 's/^/  | /'
   fi
 }
