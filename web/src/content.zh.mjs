@@ -17,182 +17,229 @@ const dl = {
 };
 
 export default {
-  hreflang: "zh-Hans",
-  htmlLang: "zh-Hans",
-  ogLocale: "zh_CN",
-  langName: "中文",
-  meta: {
-    title: "Sumery Virgo · 任务与代码现实对账 · 给 AI 协作开发者的本地任务对账器",
-    description:
-      "Sumery Virgo 把项目里的 TODO.md 汇总成一个视图，用 Git 里的改动给每一项找物证，只报告差异，完成与否由你决定。本地运行，不需要登录。macOS（Apple Silicon）和 Windows（x64）v0.1.2-r2、Android（arm64）v0.1.2-r3 可直接下载。",
+  "hreflang": "zh-Hans",
+  "htmlLang": "zh-Hans",
+  "ogLocale": "zh_CN",
+  "langName": "中文",
+  "meta": {
+    "title": "Sumery Virgo · 让任务和代码重新对上",
+    "description": "给 AI 协作开发者的本地任务对账与项目知识工作台。Git 物证辅助对账，Markdown 是项目任务事实源。"
   },
-  ui: {
-    skip: "跳到正文",
-    home: "Virgo 首页",
-    nav: "页面导航",
-    readIn: "阅读中文版",
-    artCaption: "演示数据：一份 TODO.md 与它的对账结果",
+  "ui": {
+    "skip": "跳到正文",
+    "home": "Virgo 首页",
+    "nav": "主导航",
+    "readIn": "阅读中文版"
   },
-  brand: { kicker: "SUMERY · VIRGO", name: "Virgo", sub: "本地 · Markdown 是唯一事实源" },
-  status: {
-    label: "当前状态",
-    text: "macOS（Apple Silicon）及 Windows（x64）已发布 v0.1.2-r2，Android（arm64）发布 v0.1.2-r3（修复首次分享阅读正文）；macOS 包未做 Apple 签名与公证，首次打开需手动放行。",
-    cta: { label: "写信给我们", href: mailto, event: { name: "feedback", data: { from: "status" } } },
+  "brand": {
+    "kicker": "SUMERY",
+    "name": "Virgo",
+    "sub": "本地优先 · 为 AI 协作开发者而生"
   },
-  nav: [
-    { href: "#how", label: "怎么用" },
-    { href: "#bounds", label: "边界" },
-    { href: "#views", label: "视图" },
-    { href: "#free", label: "免费与赞助" },
-    { href: "#get", label: "下载" },
+  "nav": [
+    [
+      "#tasks",
+      "任务对账"
+    ],
+    [
+      "#reading",
+      "阅读与随记"
+    ],
+    [
+      "#trust",
+      "数据与边界"
+    ],
+    [
+      "#download",
+      "下载"
+    ]
   ],
-  hero: {
-    title: ["任务与代码，", "对一次账。"],
-    lede:
-      "和 agent 一起推进一个仓库，任务清单很快就不是代码的样子了：做完的没勾，勾了的其实没做完，agent 读到过期的一行，把已经完成的工作再做一遍。Virgo 把项目里的 <code>TODO.md</code> 汇总成一个视图，用 Git 里的改动给每一项找物证，只报告差异——<strong>完成与否，还是你来定。</strong>",
-    actions: [
-      { kind: "primary", label: "下载 macOS 版", href: dl.app, event: { name: "download", data: { from: "hero" } } },
-      { kind: "ghost", label: "下载 Android 版", href: dl.apk, event: { name: "download", data: { from: "hero-android" } } },
-      { kind: "ghost", label: "看它怎么对账", href: "#how" },
+  "hero": {
+    "title": [
+      "让任务和代码",
+      "重新",
+      "对上。"
     ],
-    fine: "v0.1.2-r2 · macOS / Windows；v0.1.2-r3 · Android · macOS 包未签名，首次打开需放行一次。Android 旧签名版本需先备份数据，再卸载重装。",
-  },
-  how: {
-    id: "how",
-    title: "三十秒，把清单对回代码。",
-    sub: null,
-    steps: [
-      {
-        title: "打开项目目录。",
-        body: "Virgo 找出目录里所有的 <code>TODO.md</code>（以及声明了 <code>todo-spec</code> 的 Markdown），按来源分开列出，不需要登录，也不需要网络。",
-      },
-      {
-        title: "看对账结果。",
-        body: "每一项旁边是 Git 里能找到的物证：哪些改动、哪个区间。没有物证的、物证和状态对不上的，标出来。",
-      },
-      {
-        title: "在原地写结局。",
-        body: "完成、部分完成（<code>◐</code>）、失败（<code>⚠</code>）都在那一行写完，附一句说明。写回去的只有 Virgo 认识的那几个字节，文件里其他内容逐字节不动。",
-      },
-      {
-        title: "agent 读同一份文件。",
-        body: "<code>todo hooks install --agent claude|codex|deepseek-harness</code>，它在会话开始时读到的就是你刚对过账的清单。",
-      },
+    "lede": "与 AI 一起做项目，任务清单会逐渐偏离代码现实。Virgo 用 Git 物证辅助对账，把任务、阅读和项目资料留在你的工作中。完成与否，仍然由你决定。",
+    "actions": [
+      "选择下载版本",
+      "了解怎么对账"
     ],
-    note: null,
-    shot: {
-      src: "/screens/goal.png",
-      width: 1440,
-      height: 900,
-      alt: "Virgo 目标视图：正在推进、待办与已完成，右侧是任务详情",
-      caption: "真实界面 · 演示数据",
-    },
-  },
-  bounds: {
-    id: "bounds",
-    title: "它只报告，不替你改。",
-    sub: null,
-    items: [
-      {
-        title: "文件是事实，界面是视图。",
-        body: "SQLite 只是派生的索引，随时可以从 Markdown 重建。删掉 Virgo，你的 <code>TODO.md</code> 还是一份普通的 Markdown，任何编辑器都能开。",
-      },
-      {
-        title: "物证证明改动存在，不证明任务完成。",
-        body: "对账结果是「这一项在 Git 里有 / 没有对应的改动」，勾不勾永远是人的决定。",
-      },
-      {
-        title: "每次写入之前先建还原点。",
-        body: "<code>.todo/history/</code> 默认保留 200 个。整文件改写（扫描导入、版本恢复）必须先看左右 diff 再确认；预览期间文件被别人改了，写入会被拒绝，提示「文件已在外部更新，请重试」。",
-      },
-      {
-        title: "不需要网络，不需要登录。",
-        body: "本地模式打开目录就能用。语义对账默认关闭；打开它需要你自己的 LLM key，请求从你的机器直接发到你选的服务商，不经过我们的服务器。",
-      },
-      {
-        title: "匿名使用统计可以关。",
-        body: "桌面端默认发送打开了哪个视图、用了哪些功能，以及版本号、系统、语言和屏幕尺寸；不发送任务内容、文件路径或项目名。在「设置 → 使用统计」关闭。",
-      },
-      {
-        title: "个人随记不进仓库。",
-        body: "速记窗口（<kbd>⌘⇧Space</kbd>）记下的东西存在 <code>~/.todo/inbox.md</code>，不受项目还原点保护，也不会被提交。",
-      },
+    "fine": [
+      "macOS / Windows / CLI v0.1.2-r2 · Android v0.1.2-r3",
+      "本地模式无需账号 · Markdown 项目任务由你掌控"
     ],
+    "shot": [
+      "goal-normal.jpg",
+      "Virgo 当前目标视图：正在推进、待办和已完成",
+      "Virgo · 目标",
+      "同一份任务文件的项目视图"
+    ]
   },
-  catalog: {
-    id: "views",
-    title: "四个视图，一份文件。",
-    sub: null,
-    items: [
-      { name: "目标", body: "推进中、待办、已完成在同一个工作区；推进中默认展开 1 项，最多 5 项。" },
-      { name: "象限", body: "按 <code>!1</code>–<code>!4</code> 拖进四格，写回的只是那一行的 <code>!</code> 标记；没定级的留在托盘。" },
-      { name: "随记", body: "个人收件箱与分拣；<kbd>⌘⇧Space</kbd> 随时记一条，<kbd>⌘⏎</kbd> 保存。" },
-      { name: "扫描与历史", body: "全仓扫描未跟踪的工作，导入前看 diff；查看与恢复还原点。" },
-    ],
-    after:
-      "<code>- [ ] 任务 !2 ◐ ↳ 说明 🔗 a1b2c3..d4e5f6 &lt;!-- id --&gt;</code>——优先级、部分完成、说明、物证、稳定 ID 都是文件里的普通字符。CLI <code>todo</code> 和桌面端读写同一套。",
-    shot: {
-      src: "/screens/capture.png",
-      width: 1440,
-      height: 900,
-      alt: "Virgo 随记视图：个人收件箱与分拣",
-      caption: "真实界面 · 演示数据",
-    },
-  },
-  free: {
-    id: "free",
-    title: "目前免费。想赞助的话，可以请我喝杯咖啡。",
-    sub: null,
-    body: "现在下载和使用都不收费，功能也不打折：没有付费墙，没有试用期，不用注册，不用联网校验。「目前免费」只是现状，不是长期承诺。如果以后改收费，<strong>已经免费给你的能力不会收回</strong>，已发布的版本继续可用，任务数据始终是你仓库里的普通 Markdown。",
-    sponsor: {
-      body: "赞助不是购买，也不换任何功能。它只表示「这东西有用」。钱花在：Apple Developer 年费与公证、域名与对象存储、CI 时间。",
-      tiers: ["¥1", "¥6", "¥18", "¥30", "¥68", "¥88", "自定义金额"],
-      channels: "国内：支付宝、爱发电。国际渠道（Ko-fi、GitHub Sponsors）在计划中，尚未开通。",
-      customLabel: "自定义金额",
-      backers: "已赞助的朋友：名单尚未开始——赞助时留言即自愿留名，可匿名，不显示金额，不排序。",
-    },
-  },
-  get: {
-    id: "get",
-    title: "下载 Sumery Virgo。",
-    sub: null,
-    body: [
-      `macOS（Apple Silicon）与 Windows（x64）发布修订 v0.1.2-r2，Android（arm64-v8a）发布修订 v0.1.2-r3，免费，不用注册。下载解压后，把 <code>Sumery Virgo.app</code> 拖进「应用程序」即可；文件校验和：<a href="${dl.sums}" rel="noopener">macOS / Windows</a>、<a href="${dl.androidSums}" rel="noopener">Android r3</a>。Android 本次改用长期发行签名：旧签名版本无法直接覆盖安装，先备份或导出重要数据，再卸载旧版并安装；卸载会清除本地数据。之后同签名版本可正常更新。`,
-      `安装包还没做 Developer ID 签名与公证（Apple 开发者年费还没花），首次打开会被 Gatekeeper 拦一次，两种放行方式任选其一：系统设置 → 隐私与安全性 → 点「仍要打开」；或在终端执行 <code>xattr -cr "/Applications/Sumery Virgo.app"</code>。放行一次，之后正常打开。`,
-      `签名与公证版本会随后补上；在那之前，这个未签名版本就是正式发布版本。命令行用户也可以单独下载 <code>todo</code> CLI。Android 与 Windows 已有测试包，Linux 随后再说。遇到打不开或别的问题，<a href="${mailto}">写信告诉我们</a>。`,
-    ],
-    cta: { label: "下载 Sumery Virgo v0.1.2-r2", href: dl.app, event: { name: "download", data: { from: "get" } } },
-    tableCaption: "各平台发布状态",
-    columns: ["平台", "状态"],
-    rows: [
-      ["macOS · Apple Silicon", `v0.1.2-r2 · <a href="${dl.app}">下载 .app.zip</a>`],
-      ["macOS CLI · Apple Silicon", `v0.1.2-r2 · <a href="${dl.cli}">下载 todo .tar.gz</a>`],
-      ["Android · arm64-v8a", `v0.1.2-r3 · <a href="${dl.apk}">下载 .apk</a>`],
-      ["Windows · x64", `v0.1.2-r2 · <a href="${dl.win}">下载 .exe</a>`],
-      ["其他平台", "Linux 等后续再说"],
-    ],
-  },
-  footer: {
-    sub: "Sumery Virgo · 本地 · Markdown 是唯一事实源",
-    note: "本页用自托管的 Umami 统计访问量与按钮点击，不设 Cookie，不记录身份。",
-  },
-  art: {
-    file: "TODO.md",
-    lines: [
-      { box: "x", text: "阅读页导入浏览器页面", evidence: "2ef9e9c", flag: "ok" },
-      { box: "x", text: "加固文章链接", marks: "!2", flag: "warn" },
-      { box: " ", text: "标题优先级", marks: "!1 ◐", note: "规格已起草" },
-      { box: " ", text: "写 DSH 桥接文档", evidence: "48ff807", flag: "warn" },
-    ],
-    findings: {
-      title: "对账 · 2 处差异",
-      items: [
-        { task: "加固文章链接", text: "已勾选，Git 里没有对应改动" },
-        { task: "写 DSH 桥接文档", text: "有改动 48ff807，仍未勾选" },
+  "tasks": {
+    "kicker": "01 / 任务对账",
+    "title": "从任务清单，到可以核对的事实。",
+    "sub": "不是再建一套任务数据库。你和 Agent 使用项目里已经存在的 Markdown 文件，Virgo 让它的状态与 Git 证据更便于核查。",
+    "steps": [
+      [
+        "打开项目",
+        "找到项目中的 TODO.md 和已声明的任务文件；按来源汇总，不必迁移到专有格式。"
       ],
-      foot: "只报告，不改写",
-    },
+      [
+        "对照证据",
+        "查看 Git 改动、区间和任务状态的差异。证据说明改动发生，不代替验收。"
+      ],
+      [
+        "记录结局",
+        "确认完成、部分完成或失败，附上说明。只写回已识别的区间，Agent 下一次读取同一份文件。"
+      ]
+    ]
   },
+  "reading": {
+    "kicker": "02 / 阅读与随记",
+    "title": [
+      "收藏不是终点。",
+      "把阅读接到项目上。"
+    ],
+    "body": "链接、文章和随记可以存进收件箱；阅读器保留进度、标注和笔记，并让你把有价值的内容关联到项目或任务。个人阅读库和项目任务分开存储。",
+    "checks": [
+      "文章与个人随记集中收纳",
+      "保留阅读位置、标注和笔记",
+      "为项目和任务添加可追踪的阅读上下文"
+    ],
+    "shot": [
+      "reader-start.jpg",
+      "Virgo 阅读器中的高亮和笔记侧栏",
+      "Virgo · 阅读器",
+      "阅读时保留标注和思考"
+    ],
+    "miniAlt": "Virgo 收件箱：文章和随记"
+  },
+  "intelligence": {
+    "kicker": "03 / Project Intelligence",
+    "badge": "开发中 · 仅作能力预览",
+    "title": [
+      "不只记录任务，",
+      "也记录项目为什么如此。"
+    ],
+    "body": "项目档案、环境扫描、知识文档索引、开发会话与可追踪的审计发现，是 Virgo 正在收敛的项目工作视图。智能审计显示已执行的规则和发现；阶段验收尚未完成，不作为正式稳定功能承诺。",
+    "checks": [
+      "查看项目现状、里程碑和阻塞项",
+      "确定性规则的审计记录与发现",
+      "事实和人类声明分开，不替人下结论"
+    ],
+    "shot": [
+      "audit-dark.jpg",
+      "Virgo 智能审计开发预览：运行记录、规则发现与阶段",
+      "Virgo · 智能审计",
+      "开发阶段预览 · 非正式发布承诺"
+    ]
+  },
+  "trust": {
+    "kicker": "04 / 数据与控制",
+    "title": "你的项目数据，仍属于你的项目。",
+    "sub": "Virgo 的设计以可验证、可恢复为基础。与 AI 协作的过程，不需要牺牲人的判断权。",
+    "items": [
+      [
+        "Markdown 是项目任务事实源",
+        "SQLite 是可重建的派生索引。不用 Virgo，仍能用普通编辑器阅读项目任务文件。"
+      ],
+      [
+        "对账不自动替你勾完成",
+        "Git 物证只表明改动存在。任务完成需要人的判断，整文件变更先预览差异。"
+      ],
+      [
+        "项目任务写入可恢复",
+        "写入前建立还原点；外部编辑发生冲突时拒绝覆盖。个人随记不写入项目仓库，需单独备份。"
+      ],
+      [
+        "本地优先，AI 可选",
+        "本地模式不需要登录。语义对账默认关闭，自带模型提供方；匿名使用统计可在设置中关闭。"
+      ]
+    ]
+  },
+  "pricing": {
+    "kicker": "使用与支持",
+    "title": "个人使用目前免费。",
+    "body": "没有付费墙或试用期。未来如果改变收费方式，已经免费获得的能力不收回；项目任务数据仍是普通 Markdown。赞助不换取功能，也不影响使用体验。",
+    "personal": "个人使用 · 目前",
+    "company": "公司 / 年 · 商业授权，荣誉制，无客户端联网校验",
+    "contact": "了解商业授权与赞助 →",
+    "sponsorTitle": "赞助开发（自愿）",
+    "sponsorBody": "赞助不是购买，也不换任何功能。资金用于 Apple Developer 年费与公证、域名、对象存储及 CI。",
+    "tiers": [
+      "¥1",
+      "¥6",
+      "¥18",
+      "¥30",
+      "¥68",
+      "¥88",
+      "自定义金额"
+    ],
+    "channels": "国内渠道：支付宝、爱发电；国际渠道尚未开通。"
+  },
+  "get": {
+    "kicker": "DOWNLOAD / CURRENT RELEASE",
+    "title": "下载 Sumery Virgo",
+    "sub": "请选择适合你的平台。开发中的能力预览不代表已正式发布，安装状态与校验信息见下方。",
+    "cards": [
+      [
+        "macOS",
+        "Apple Silicon · aarch64",
+        "v0.1.2-r2 · 未做 Developer ID 签名与 Apple 公证",
+        "下载 .app.zip",
+        "app",
+        "desktop"
+      ],
+      [
+        "Windows",
+        "x64",
+        "v0.1.2-r2 · 安装包已发布；未进行 Windows 真机复验",
+        "下载 .exe",
+        "win",
+        "desktop"
+      ],
+      [
+        "Android",
+        "arm64-v8a",
+        "v0.1.2-r3 · 正式发行签名，首次阅读修复；旧测试版先备份再重装。",
+        "下载 .apk",
+        "apk",
+        "mobile"
+      ],
+      [
+        "CLI",
+        "macOS · Apple Silicon",
+        "v0.1.2-r2 · 命令行工具，与 Markdown 格式共用",
+        "下载 .tar.gz",
+        "cli",
+        "cli"
+      ]
+    ],
+    "sums": [
+      "macOS / Windows / CLI SHA256 校验和",
+      "Android SHA256 校验和"
+    ],
+    "linux": "Linux 尚未提供正式下载入口",
+    "help": "需要帮助？联系我们",
+    "summary": "关于当前平台与安装状态",
+    "details": [
+      "macOS 包未做 Developer ID 签名及 Apple 公证。核对官方来源和校验和后，解压并将 Sumery Virgo.app 拖到「应用程序」。若 Gatekeeper 拒绝打开，可前往「系统设置 → 隐私与安全性」手动放行，或阅读项目安装说明。",
+      "Android r3 使用长期发行签名。旧测试 APK 若签名不同，无法覆盖安装。先备份或导出重要数据，再卸载旧版、安装 r3；卸载会清除本地应用数据。后续相同发行签名的更新无需卸载。Android 已通过模拟设备分享与阅读回归，微信真机仍待复测。Windows 安装包未进行真机复验。"
+    ]
+  },
+  "footer": {
+    "sub": "© Sumery · Virgo / 上思希曼科技工作室",
+    "links": [
+      "隐私与数据",
+      "授权与赞助",
+      "回到顶部"
+    ],
+    "note": "本页使用自托管的 Umami 统计访问量与按钮点击，不设 Cookie，不记录身份。"
+  },
+  "caption": "实际界面 · 合成演示数据",
+  downloads: dl,
+  mailto,
   privacy: {
     title: "隐私政策",
     updated: "最近更新：2026-10-30",

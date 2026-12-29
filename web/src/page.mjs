@@ -1,142 +1,34 @@
-// The page skeleton shared by both languages: the Sumery six-screen landing
-// layout (work/docs/brand/LANDING.md) — hero, how it works, boundaries, what it
-// covers, free & sponsorship (decision ④), get / notify, footer.
-//
-// Content strings are trusted, hand-written HTML (they carry <code>, <kbd>,
-// <strong>); attribute values go through attr().
-
+// Shared Virgo landing renderer; source text is localized in content.<lang>.mjs.
+// Website redesign approved 2026-12-29. Keep release metadata, language routing,
+// privacy, attribution, sponsor payment plumbing and all historical anchor links.
 import { SITE } from "./site.mjs";
-import { renderArt } from "./art.mjs";
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const attr = (s) => esc(s).replace(/"/g, "&quot;");
-const umamiEvent = (event) =>
-  event ? ` data-umami-event="${attr(event.name)}"${Object.entries(event.data ?? {}).map(([k, v]) => ` data-umami-event-${k}="${attr(v)}"`).join("")}` : "";
-
-const arrow = `<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></svg>`;
-
-function action(a) {
-  const external = /^mailto:|^https?:/.test(a.href);
-  return `<a class="btn btn-${a.kind}" href="${attr(a.href)}"${external && !a.href.startsWith("mailto:") ? ' rel="noopener"' : ""}${umamiEvent(a.event)}>${a.label}${a.kind === "primary" ? arrow : ""}</a>`;
+const icons = {
+  desktop: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3" width="19" height="14" rx="2"/><path d="M8 21h8m-4-4v4" stroke-linecap="round"/></svg>',
+  mobile: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M10.5 19h3" stroke-linecap="round"/></svg>',
+  cli: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="19" height="17" rx="2"/><path d="m7 8 4 4-4 4m6 0h4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+const kicker = (t) => `<p class="kicker">${esc(t)}</p>`;
+const titleLines = (lines) => lines.map(esc).join("<br>");
+const legacy = (id) => `<span class="legacy-anchor" id="${attr(id)}" aria-hidden="true"></span>`;
+const checks = (items) => `<ul class="checklist">${items.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`;
+const intro = (section, id) => `<div class="intro"><div>${kicker(section.kicker)}<h2 id="h-${id}">${esc(section.title)}</h2></div><p>${esc(section.sub)}</p></div>`;
+function shot([src, alt, title, label], c, eager=false) {
+  return `<figure class="screen"><div class="frame"><div class="framebar" aria-hidden="true"><i></i><i></i><i></i><span>${esc(title)}</span></div><img src="/screens/${attr(src)}" alt="${attr(alt)}" width="1280" height="860" ${eager?'fetchpriority="high"':'loading="lazy"'} decoding="async"></div><figcaption class="caption"><span>${esc(label)}</span><span>${esc(c.caption)}</span></figcaption></figure>`;
 }
 
-const shot = (s) => `
-      <figure class="shot">
-        <img src="${attr(s.src)}" alt="${attr(s.alt)}" width="${s.width}" height="${s.height}" loading="lazy" decoding="async">
-        <figcaption>${s.caption}</figcaption>
-      </figure>`;
-
-function section({ id, title, sub }, body, extraClass = "") {
-  return `
-    <section class="band ${extraClass}" id="${id}" aria-labelledby="h-${id}">
-      <div class="band-head">
-        <h2 id="h-${id}">${title}</h2>
-        ${sub ? `<p class="band-sub">${sub}</p>` : ""}
-      </div>
-      ${body}
-    </section>`;
-}
-
-/** One language's page. `content` holds every language, for the switch and hreflang. */
 export function renderPage(c, { lang, cssHref, content }) {
-  const others = Object.entries(content).filter(([l]) => l !== lang);
   const alternates = Object.entries(content)
-    .map(([l, lc]) => `<link rel="alternate" hreflang="${lc.hreflang}" href="${SITE.origin}/${l}/">`)
-    .join("\n");
-  const switcher = others
-    .map(
-      ([l, lc]) =>
-        `<a class="lang" href="/${l}/" hreflang="${lc.hreflang}" lang="${lc.htmlLang}" data-lang="${l}" aria-label="${attr(lc.ui.readIn)}" data-umami-event="lang_switch" data-umami-event-to="${l}">${lc.langName}</a>`,
-    )
-    .join("");
-
-  const hero = `
-    <section class="hero" aria-labelledby="h-hero">
-      <div class="hero-copy">
-        <p class="eyebrow">${c.brand.sub}</p>
-        <h1 id="h-hero">${c.hero.title.map((line) => `<span class="line">${line}</span>`).join("")}</h1>
-        <p class="lede">${c.hero.lede}</p>
-        <div class="actions">${c.hero.actions.map(action).join("")}</div>
-        ${c.hero.fine ? `<p class="fine">${c.hero.fine}</p>` : ""}
-      </div>
-      <figure class="hero-art">
-        ${renderArt(c.art)}
-        <figcaption>${c.ui.artCaption}</figcaption>
-      </figure>
-    </section>`;
-
-  const how = section(
-    c.how,
-    `<ol class="steps">${c.how.steps
-      .map(
-        (s, i) => `
-        <li class="step">
-          <span class="step-n" aria-hidden="true">${String(i + 1).padStart(2, "0")}</span>
-          <h3>${s.title}</h3>
-          <p>${s.body}</p>
-        </li>`,
-      )
-      .join("")}</ol>
-      ${c.how.note ? `<p class="band-note">${c.how.note}</p>` : ""}
-      ${c.how.shot ? shot(c.how.shot) : ""}`,
-  );
-
-  const bounds = section(
-    c.bounds,
-    `<ul class="bounds">${c.bounds.items
-      .map((b) => `<li><h3>${b.title}</h3><p>${b.body}</p></li>`)
-      .join("")}</ul>`,
-    "band-paper",
-  );
-
-  const catalog = section(
-    c.catalog,
-    `<dl class="catalog">${c.catalog.items
-      .map((it) => `<div class="catalog-item"><dt>${it.name}</dt><dd>${it.body}</dd></div>`)
-      .join("")}</dl>
-      ${c.catalog.after ? `<p class="band-note">${c.catalog.after}</p>` : ""}
-      ${c.catalog.shot ? shot(c.catalog.shot) : ""}`,
-  );
-
-  const tierItems = c.free.sponsor.tiers
-    .map((t, i) => {
-      const isCustom = t === c.free.sponsor.customLabel;
-      const amount = SITE.sponsor?.tiers[i];
-      const inner = isCustom || !amount ? t : `<button class="tier" type="button" data-sponsor-amount="${amount}">${t}</button>`;
-      return `<li>${inner}</li>`;
-    })
-    .join("");
-  const free = section(
-    c.free,
-    `<div class="free">
-        <div class="free-copy"><p>${c.free.body}</p></div>
-        <div class="sponsor">
-          <p>${c.free.sponsor.body}</p>
-          <ul class="tiers">${tierItems}</ul>
-          <p class="channels">${c.free.sponsor.channels}</p>
-          <p class="backers">${c.free.sponsor.backers}</p>
-          <p class="sponsor-msg" data-sponsor-msg hidden></p>
-        </div>
-      </div>`,
-    "band-paper",
-  );
-
-  const get = section(
-    c.get,
-    `<div class="get">
-        <div class="get-copy">
-          ${c.get.body.map((p) => `<p>${p}</p>`).join("")}
-          <div class="actions">${action({ ...c.get.cta, kind: "primary" })}</div>
-        </div>
-        <table class="platforms">
-          <caption class="sr-only">${c.get.tableCaption}</caption>
-          <thead><tr><th scope="col">${c.get.columns[0]}</th><th scope="col">${c.get.columns[1]}</th></tr></thead>
-          <tbody>${c.get.rows.map((r) => `<tr><th scope="row">${r[0]}</th><td>${r[1]}</td></tr>`).join("")}</tbody>
-        </table>
-      </div>`,
-    "band-get",
-  );
-
+    .map(([l, lc]) => `<link rel="alternate" hreflang="${lc.hreflang}" href="${SITE.origin}/${l}/">`).join("\n");
+  const switcher = Object.entries(content).filter(([l]) => l !== lang)
+    .map(([l, lc]) => `<a class="lang" href="/${l}/" hreflang="${lc.hreflang}" lang="${lc.htmlLang}" data-lang="${l}" aria-label="${attr(lc.ui.readIn)}" data-umami-event="lang_switch" data-umami-event-to="${l}">${esc(lc.langName)}</a>`).join("");
+  const cards = c.get.cards.map(([name,arch,desc,label,key,icon]) => `<article class="platform"><div class="platform-head">${icons[icon]}<div><h3>${esc(name)}</h3><small>${esc(arch)}</small></div></div><p>${esc(desc)}</p><a class="download" data-umami-event="download" data-umami-event-from="${attr(key)}" href="${attr(c.downloads[key])}" rel="noopener">${esc(label)} <span aria-hidden="true">↓</span></a></article>`).join("");
+  const tierItems = c.pricing.tiers.map((t, i) => {
+    const amount = SITE.sponsor?.tiers[i];
+    return `<li><button class="tier" type="button"${amount ? ` data-sponsor-amount="${amount}"` : ""}>${esc(t)}</button></li>`;
+  }).join("");
   const f = SITE.filing;
   return `<!doctype html>
 <html lang="${c.htmlLang}" data-scene="${SITE.scene}">
@@ -167,31 +59,51 @@ ${alternates}
 <script>document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("[data-lang]");if(a)try{localStorage.setItem("sumery.lang",a.getAttribute("data-lang"))}catch(_){}});</script>
 </head>
 <body>
-<a class="skip" href="#main">${c.ui.skip}</a>
-<p class="status" role="note"><span class="status-label">${c.status.label}</span> <span>${c.status.text}</span> ${action({ ...c.status.cta, kind: "text" })}</p>
-<header class="top">
-  <a class="mark" href="/${lang}/" aria-label="${attr(c.ui.home)}">
-    <picture><source srcset="/favicon-dark.png" media="(prefers-color-scheme: dark)"><img class="mark-icon" src="/favicon-light.png" alt="" width="32" height="32"></picture>
-    <span class="mark-text"><span class="kicker">${c.brand.kicker}</span><span class="wordmark">${c.brand.name}</span></span>
-  </a>
-  <nav class="nav" aria-label="${attr(c.ui.nav)}">
-    <ul>${c.nav.map((n) => `<li><a href="${attr(n.href)}">${n.label}</a></li>`).join("")}</ul>
-  </nav>
-  ${switcher}
+<a href="#main" class="skip">${esc(c.ui.skip)}</a>
+<div class="shell"><header class="nav">
+   <a href="/${lang}/" class="brand" aria-label="${attr(c.ui.home)}"><img class="logo" src="/favicon-512.png" alt="" width="42" height="42"><span><small>${esc(c.brand.kicker)}</small>${esc(c.brand.name)}</span></a>
+   <nav class="links" aria-label="${attr(c.ui.nav)}">${c.nav.map(([href,label],i)=>`<a href="${attr(href)}"${i===3?' class="pill"':""}>${esc(label)}</a>`).join("")}${switcher}</nav>
 </header>
 <main id="main">
-${hero}
-${how}
-${bounds}
-${catalog}
-${free}
-${get}
+<section class="hero" aria-labelledby="h-hero">
+  <div>${kicker(c.brand.sub)}<h1 id="h-hero">${esc(c.hero.title[0])}<br>${esc(c.hero.title[1])}<em>${esc(c.hero.title[2])}</em></h1>
+   <p class="lead">${esc(c.hero.lede)}</p><div class="actions">
+    <a class="btn primary" href="#download">${esc(c.hero.actions[0])} <span aria-hidden="true">↓</span></a>
+    <a class="btn" href="#tasks">${esc(c.hero.actions[1])} <span aria-hidden="true">↘</span></a>
+   </div><p class="subtext">${titleLines(c.hero.fine)}</p>
+  </div>${shot(c.hero.shot,c,true)}
+</section>
+${legacy("how")}<section id="tasks" class="section" aria-labelledby="h-tasks">
+  ${intro(c.tasks,"tasks")}<div class="three">${c.tasks.steps.map(([name,desc],i)=>`<article class="step"><span class="n" aria-hidden="true">${String(i+1).padStart(2,"0")}</span><h3>${esc(name)}</h3><p>${esc(desc)}</p></article>`).join("")}</div>
+</section>
+${legacy("views")}<section id="reading" class="section" aria-labelledby="h-reading">
+  <div class="split reverse"><div class="copy">${kicker(c.reading.kicker)}<h2 id="h-reading">${titleLines(c.reading.title)}</h2><p>${esc(c.reading.body)}</p>${checks(c.reading.checks)}</div>
+    <div class="read-stack">${shot(c.reading.shot,c)}<div class="mini-screen"><img src="/screens/inbox-list.jpg" alt="${attr(c.reading.miniAlt)}" width="1280" height="860" loading="lazy" decoding="async"></div></div>
+  </div>
+</section>
+<section id="intelligence" class="section" aria-labelledby="h-intelligence">
+  <div class="dark-panel"><div>${kicker(c.intelligence.kicker)}<span class="badge">${esc(c.intelligence.badge)}</span><h2 id="h-intelligence">${titleLines(c.intelligence.title)}</h2><p>${esc(c.intelligence.body)}</p>${checks(c.intelligence.checks)}</div>${shot(c.intelligence.shot,c)}</div>
+</section>
+${legacy("bounds")}<section id="trust" class="section" aria-labelledby="h-trust">
+  ${intro(c.trust,"trust")}<div class="trust">${c.trust.items.map(([name,desc])=>`<article><h3>${esc(name)}</h3><p>${esc(desc)}</p></article>`).join("")}</div>
+</section>
+${legacy("free")}<section id="pricing" class="section" aria-labelledby="h-pricing">
+  <div class="pricing"><div>${kicker(c.pricing.kicker)}<h2 id="h-pricing">${esc(c.pricing.title)}</h2><p>${esc(c.pricing.body)}</p></div>
+    <div class="price"><b>¥0</b><small>${esc(c.pricing.personal)}</small><hr><b>¥299</b><small>${esc(c.pricing.company)}</small><p><a href="mailto:${attr(f.email)}">${esc(c.pricing.contact)}</a></p></div>
+  </div>
+  <details class="sponsor"><summary>${esc(c.pricing.sponsorTitle)}</summary><p>${esc(c.pricing.sponsorBody)}</p><ul class="tiers">${tierItems}</ul><p>${esc(c.pricing.channels)}</p><p role="status" class="sponsor-msg" data-sponsor-msg hidden></p></details>
+</section>
+${legacy("get")}<section id="download" class="section" aria-labelledby="h-download">
+  ${intro(c.get,"download")}<div class="platforms">${cards}</div>
+  <div class="release-info"><a href="${attr(c.downloads.sums)}" rel="noopener">${esc(c.get.sums[0])}</a><a href="${attr(c.downloads.androidSums)}" rel="noopener">${esc(c.get.sums[1])}</a><span>· ${esc(c.get.linux)}</span><a href="${attr(c.mailto)}">${esc(c.get.help)}</a></div>
+  <details><summary>${esc(c.get.summary)}</summary>${c.get.details.map(x=>`<p>${esc(x)}</p>`).join("")}</details>
+</section>
 </main>
-<footer class="foot">
-  <p class="foot-sub">${c.footer.sub}</p>
-  <p class="foot-note">${c.footer.note} <a href="/privacy/${lang}/">${c.privacy.title}</a></p>
-  <p class="foot-filing">${f.owner} · <a href="${f.icp.href}" rel="noopener noreferrer" target="_blank">${f.icp.text}</a> · <a href="${f.police.href}" rel="noopener noreferrer" target="_blank">${f.police.text}</a> · <a href="mailto:${f.email}">${f.email}</a></p>
-</footer>
+<footer class="footer">
+  <div>${esc(c.footer.sub)}</div><div><a href="/privacy/${lang}/">${esc(c.privacy.title)}</a> · <a href="#trust">${esc(c.footer.links[0])}</a> · <a href="#pricing">${esc(c.footer.links[1])}</a> · <a href="#main">${esc(c.footer.links[2])}</a></div>
+  <p class="footer-note">${esc(c.footer.note)}<br>${f.owner} · <a href="${attr(f.icp.href)}" rel="noopener noreferrer" target="_blank">${esc(f.icp.text)}</a> · <a href="${attr(f.police.href)}" rel="noopener noreferrer" target="_blank">${esc(f.police.text)}</a> · <a href="mailto:${attr(f.email)}">${esc(f.email)}</a></p>
+</footer></div>
+<script>if(new URLSearchParams(location.search).has("sponsor")){document.querySelector("details.sponsor").open=true}</script>
 </body>
 </html>
 `;

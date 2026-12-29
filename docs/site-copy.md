@@ -1,5 +1,7 @@
 # 官网落地文案：Virgo
 
+> 2026-12-29 新版官网已批准。当前双语文案权威来源为 `web/src/content.zh.mjs` / `web/src/content.en.mjs`，页面骨架为 `web/src/page.mjs`，设计与验证见 [新版官网设计](website-redesign-2026-12-29.md)。以下为 v0.1.0 历史落地稿，保留决策背景，并非当前版本、价格、平台说明。
+
 状态：**已上线**。2026-11-19 以 v0.1.0 未签名构建公开分发（`DECISIONS.md` 决策⑦）。
 骨架按 Sumery 品牌系统 `work/docs/brand/LANDING.md` 六屏；
 杠杆用法按 `brand-copywriting` skill。事实全部取自 `PRODUCT.md` 与 `CONTEXT.md`，
