@@ -1586,3 +1586,11 @@ file=…/images/<id>/cover.jpg size=843848
 - 正式签名首轮 1003 候选（SHA256 `6d6c109e81831a5adf3572216655fea3fb2718acc4a2078c359b21b570d7577a`）冷/热分享正文均通过，但同签名覆盖安装后收件箱 2→0，立即阻断候选发布。进一步发现 Rust `resolve_mobile_data_dir` 在首次启动时若 files 不存在，会把持久数据写入可被系统清理的 cache。真实 Android 日志证实首次运行中 `/data/user/0/com.sumery.virgo/files` 原本不存在；修复为创建 durable files，禁止 cache 持久化 fallback，并增加真实文件在模拟 cache 清理后仍保留的测试。该历史 cache 数据无自动迁移；旧 debug 签名不能覆盖升级，卸载前须备份/同步重要资料。
 - 第二轮验证：移动目录单测 6/6，desktop lib 39 passed / 5 ignored，cargo fmt / diff / todo contract 均通过。重新 `make build-android` 成功，最终 unsigned SHA256 `304b6314265a00b3575e3545beb27e2d7afa153d579bf009f7340fa09ae398ea`；由正式发版流程签名的候选 `virgo-0.1.2-r3-arm64-v8a-durable.apk` SHA256 `45a7a580c469865178c4b1a37718821371e265c60dd0899990fa0c8cc1b431cf`，签名证书 SHA256 `460de9f581b8bb41b2b571d10b53280ac9badd7bff4f5a1e95e461d089a539b5`，v2/v3 均通过。仅此最终候选进入发布评估。
 - 最终原生验收：专用 AVD VirgoShareQA_20261229（Android arm64，emulator-5582）全新安装、冷分享 RFC1149、热分享 RFC2549，均无需从阅读页返回再进入。真实网络解析未完成时显示解析状态，完成后自动渲染正文。正式同签名 `adb install -r` 成功，firstInstallTime 保持不变，首次启动进入收件箱 2→2。关闭模拟器 Wi-Fi 和移动数据后，两篇原正文均可打开验证内容已经持久化；验后恢复网络。日志 fresh 首次 files previously existed=false，覆盖安装后三次均 true。原始证据 `~/virgo-reader-acceptance-20261229/durable-official-native-acceptance.log`，`durable-official-*.png`（8 张已实看）。微信真实客户端/用户手机未验收。
+
+## 2026-12-30：Virgo R4 A 图标正式源码集成候选（隔离工作树）
+
+- 经远端查询，基线 `441f2e7b31cc86464f7e6020848a56af5a02fb16`；独立重建、仅移植已批准 R4 A 原稿/派生资产/引用与4张实际官网截图，不包含随记/代理/导出或其他功能改动。未改名称、标识符、签名、目标矩阵或线上制品。
+- 品牌原稿 8/8 与 OPC 批准源逐字节一致；47 个输出复生成一致；Android/PWA 安全区验证。纠正旧候选 API 33 monochrome 资源绑定：彩色前景与批准单色 vector 使用不同 drawable，AAPT2 36 编译/链接与 xmltree 检查通过。未安装。
+- 新独立 Chromium 12/12 截图：App、中文和英文官网 × 390/1280 × 深浅；主题图标、对应 favicon 声明、页面无溢出、页面错误 0；外网请求阻断，App 合成数据。4 张营销截图由真实产品浏览器合成场景生成。
+- 原生 iconutil 解出 11 个 ICNS 尺寸/比例；Windows ICO 7 帧和网站 ICO 3 帧头/PNG 尺寸验证。前端生产构建、网站构建、8/8 品牌身份测试、contract guided 检查通过。未运行长客户端打包或签名；未验证真实 Dock/Launcher/Explorer/NSIS/Linux 菜单，不发布。
+- 维护说明：[品牌图标](brand-icons.md)；独立本地证据 `.scratch/icon-integration-evidence/`（不纳入产品补丁）。原工作区保留。
