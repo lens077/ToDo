@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use todo_core::Capture;
 use todo_core::{
     ReadingAnnotation, ReadingAnnotationInput, ReadingArticle, ReadingArticleDetail,
-    ReadingExportFormat, ReadingStore, WechatLinkMeta,
+    ReadingExportFormat, ReadingNetworkSettings, ReadingStore, WechatLinkMeta,
 };
 
 /// `TODO_READING_STORE` overrides the global directory so tests and the
@@ -77,6 +77,24 @@ impl ReadingState {
 }
 
 #[tauri::command]
+pub fn reading_network_settings(
+    state: State<'_, ReadingState>,
+) -> Result<ReadingNetworkSettings, String> {
+    Ok(state.store()?.network_settings())
+}
+
+#[tauri::command]
+pub fn reading_save_network_settings(
+    state: State<'_, ReadingState>,
+    settings: ReadingNetworkSettings,
+) -> Result<ReadingNetworkSettings, String> {
+    state
+        .store()?
+        .save_network_settings(settings)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub fn reading_list(state: State<'_, ReadingState>) -> Result<Vec<ReadingArticle>, String> {
     state.store()?.list().map_err(|error| error.to_string())
 }
@@ -120,7 +138,7 @@ fn release_slot() {
 #[derive(Clone, Serialize)]
 pub struct ParsedEvent {
     pub id: String,
-    /// `ok` or `failed`.
+    /// `pending`, `ok` or `failed`.
     pub status: &'static str,
     pub error: Option<String>,
 }
@@ -130,7 +148,20 @@ pub struct ParsedEvent {
 fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
     tauri::async_runtime::spawn_blocking(move || {
         acquire_slot();
-        let payload = match store.refetch(&id) {
+        // Restarted or queued records must not retain a stale proxy hint.
+        let _ = store.set_pending_parse_hint(&id, "");
+        let payload = match store.refetch_with_proxy_notice(&id, || {
+            let hint = "直连超时，正在通过本机代理重试…";
+            let _ = store.set_pending_parse_hint(&id, hint);
+            let _ = app.emit(
+                "reading://parsed",
+                ParsedEvent {
+                    id: id.clone(),
+                    status: "pending",
+                    error: None,
+                },
+            );
+        }) {
             Ok(_) => ParsedEvent {
                 id: id.clone(),
                 status: "ok",

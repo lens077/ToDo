@@ -1594,3 +1594,9 @@ file=…/images/<id>/cover.jpg size=843848
 - 新独立 Chromium 12/12 截图：App、中文和英文官网 × 390/1280 × 深浅；主题图标、对应 favicon 声明、页面无溢出、页面错误 0；外网请求阻断，App 合成数据。4 张营销截图由真实产品浏览器合成场景生成。
 - 原生 iconutil 解出 11 个 ICNS 尺寸/比例；Windows ICO 7 帧和网站 ICO 3 帧头/PNG 尺寸验证。前端生产构建、网站构建、8/8 品牌身份测试、contract guided 检查通过。未运行长客户端打包或签名；未验证真实 Dock/Launcher/Explorer/NSIS/Linux 菜单，不发布。
 - 维护说明：[品牌图标](brand-icons.md)；独立本地证据 `.scratch/icon-integration-evidence/`（不纳入产品补丁）。原工作区保留。
+
+## 2026-12-30 · 阅读网络预算（2ex1nj）
+
+- 源码基线 8575610，独立分支 `fix/article-network-deadline-20261230`。现有单 HTTP 请求 30 秒，X 回退和图片串行可能累加；reqwest 未启用 system-proxy。现在直接路由、配置代理仅超时回退、剩余预算和超时错误/代理重试提示独立。
+- 实际验证：定向 Rust 6/6（真实本机慢 origin / HTTP 代理、未配置、不可连接、直接成功、503 不重试、设置保存/非法参数及图片预算耗尽）；todo-desktop `cargo check --offline` 通过；前端 TypeScript/Vite 构建通过；Chromium 设置/Pro 回归 3/3（首次移动入口选择器误用「设置」，修正为真实「我的」后通过），浅/深 1440/768/390 共六个真实浏览器截图，组内横向溢出 ≤1px；`todo contract check` 通过。
+- 未验证：真实用户网络代理是否启用、实际公网文章来源、系统 VPN 在各端行为、正式客户端构建/安装；未触碰原阅读库、正式 Android 或 Web 发布。任务保持进行中，待与独立随记版本整合与真机验收。

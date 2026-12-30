@@ -1952,6 +1952,8 @@
   .settings-export-affixes__note { grid-column: 1 / -1; color: var(--ink-3); font-size: 12px; overflow-wrap: anywhere; }
   /* 图片代理区两行单列：代理地址很长，两列会把 URL 折成几段。 */
   .settings-export-affixes--stack { grid-template-columns: minmax(0, 1fr); }
+  .reading-network-fields label.settings-row { display: flex; gap: 12px; padding: 0; }
+  .reading-network-fields > button { justify-self: start; }
   /* Pro 登录态（v9auth）：未登录只给一个登录入口，已登录列账号/设备/令牌。 */
   .settings-auth { display: grid; gap: 10px; padding: 12px; background: var(--panel-2); border: 1px dashed var(--hairline-2); border-radius: var(--radius-control); }
   .settings-auth__note { color: var(--ink-2); font-size: 12.5px; line-height: 1.5; }

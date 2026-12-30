@@ -108,7 +108,7 @@ function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRe
         <span className="reading-card__body">
           <span className="reading-card__title">{article.title}</span>
           {article.excerpt && <span className="reading-card__excerpt">{displayExcerpt(article.excerpt)}</span>}
-          {failed && article.parse_error && (
+          {(failed || parsing) && article.parse_error && (
             <span className="reading-card__parse-reason" title={article.parse_error}>{article.parse_error}</span>
           )}
           <span className="reading-card__meta">
