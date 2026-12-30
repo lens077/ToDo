@@ -17,6 +17,12 @@ spec:
   rules:
     - matches:
         - path: { type: PathPrefix, value: / }
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Strict-Transport-Security
+                value: max-age=300
       backendRefs:
         - name: {{ $name }}
           port: 80

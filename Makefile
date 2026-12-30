@@ -152,13 +152,16 @@ build-android: ## Android arm64-v8a（构建 + 自动签名，产物落 dist/）
 
 site-build:
 	cd web && pnpm run build
+	python3 scripts/web-security-check.py artifact web/dist
 
 # 海外站。需要本机已登录 Wrangler（`pnpm dlx wrangler@4.152.0 login`）。
-pages-deploy: site-build ## Publish the landing site to Cloudflare Pages
-	cd web && pnpm dlx wrangler@4.152.0 pages deploy dist --project-name=$(CF_PROJECT) --branch=main
+pages-deploy: ## Publish the landing site to Cloudflare Pages
+	cd web && pnpm run deploy -- --project-name=$(CF_PROJECT)
 
 # 大陆镜像。需要本机已登录 EdgeOne CLI（`edgeone login --site china`）。
 pages-deploy-eo: site-build ## Publish the landing site to EdgeOne Pages
+	cp web/deploy/edgeone/edgeone.json web/dist/edgeone.json
+	python3 scripts/web-security-check.py artifact web/dist --platform edgeone
 	cd web && pnpm dlx edgeone@1.6.46 makers deploy dist -n $(EO_PROJECT) -e production
 
 # --- 本机发布（取代 CI 自动部署）-------------------------------------------
@@ -223,6 +226,7 @@ site-release-push: ## Build and push the site image to TCR, print the digest
 	@set -e; \
 	echo "== 推送镜像 $(K8S_IMAGE):$(K8S_TAG) =="; \
 	start=$$(date +%s); \
+	python3 scripts/web-security-check.py artifact web/dist; \
 	docker buildx build --platform linux/amd64 -f $(SITE_DOCKERFILE) \
 	  -t $(K8S_IMAGE):$(K8S_TAG) --push web; \
 	digest=$$(docker buildx imagetools inspect $(K8S_IMAGE):$(K8S_TAG) --format '{{.Manifest.Digest}}'); \
