@@ -48,10 +48,11 @@ ${alternates}
 <meta property="og:locale" content="${c.ogLocale}">
 <meta property="og:image" content="${SITE.origin}/favicon-512.png">
 <meta name="theme-color" content="${SITE.themeColor}">
-<link rel="icon" href="/favicon-light.png" type="image/png" media="(prefers-color-scheme: light)">
-<link rel="icon" href="/favicon-dark.png" type="image/png" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/favicon.png" type="image/png">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/favicon.png" type="image/png" sizes="16x16">
+<link rel="icon" href="/favicon-light.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/favicon-dark.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <link rel="stylesheet" href="${cssHref}">
 <script defer src="${SITE.umami.src}" data-website-id="${SITE.umami.websiteId}" data-domains="${SITE.umami.domains}" data-exclude-search="true"></script>
 <meta name="sponsor-api" content="${attr(SITE.sponsor?.api ?? "")}">
@@ -61,7 +62,7 @@ ${alternates}
 <body>
 <a href="#main" class="skip">${esc(c.ui.skip)}</a>
 <div class="shell"><header class="nav">
-   <a href="/${lang}/" class="brand" aria-label="${attr(c.ui.home)}"><img class="logo" src="/favicon-512.png" alt="" width="42" height="42"><span><small>${esc(c.brand.kicker)}</small>${esc(c.brand.name)}</span></a>
+   <a href="/${lang}/" class="brand" aria-label="${attr(c.ui.home)}"><picture><source srcset="/brand-mark-dark.png" media="(prefers-color-scheme: dark)"><img class="logo" src="/brand-mark-light.png" alt="" width="42" height="42"></picture><span><small>${esc(c.brand.kicker)}</small>${esc(c.brand.name)}</span></a>
    <nav class="links" aria-label="${attr(c.ui.nav)}">${c.nav.map(([href,label],i)=>`<a href="${attr(href)}"${i===3?' class="pill"':""}>${esc(label)}</a>`).join("")}${switcher}</nav>
 </header>
 <main id="main">
@@ -121,9 +122,10 @@ export function renderPrivacy(c, { lang, cssHref }) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(c.privacy.title)} · ${esc(c.brand.name)}</title>
 <meta name="robots" content="noindex">
-<link rel="icon" href="/favicon-light.png" type="image/png" media="(prefers-color-scheme: light)">
-<link rel="icon" href="/favicon-dark.png" type="image/png" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/favicon.png" type="image/png" sizes="16x16">
+<link rel="icon" href="/favicon-light.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/favicon-dark.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="${cssHref}">
 </head>
 <body>
@@ -161,9 +163,10 @@ export function renderRouter(content) {
 <link rel="canonical" href="${SITE.origin}/">
 ${alternates}
 <link rel="alternate" hreflang="x-default" href="${SITE.origin}/">
-<link rel="icon" href="/favicon-light.png" type="image/png" media="(prefers-color-scheme: light)">
-<link rel="icon" href="/favicon-dark.png" type="image/png" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/favicon.png" type="image/png" sizes="16x16">
+<link rel="icon" href="/favicon-light.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/favicon-dark.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="${SITE.themeColor}">
 <script>
 (function () {
