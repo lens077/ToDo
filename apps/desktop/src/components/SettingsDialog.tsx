@@ -334,7 +334,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
           {onChangeView && (
             <MobileTabBarEditor
               order={settings.mobileTabBar.order}
-              onChange={(order) => update({ mobileTabBar: { order, version: 1 } })}
+              onChange={(order) => update({ mobileTabBar: { order, version: 2 } })}
               style={settings.mobileTabStyle}
               onStyleChange={(style) => update({ mobileTabStyle: style })}
             />

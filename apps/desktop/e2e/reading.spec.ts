@@ -74,12 +74,12 @@ test.describe('阅读', () => {
     await page.getByTestId('reading-card').filter({ hasText: '草稿' }).locator('.reading-card__open').click();
     const drawer = page.getByRole('dialog', { name: '编辑随记' });
     await expect(drawer).toBeVisible();
-    const body = drawer.getByRole('textbox', { name: '随记正文（Markdown）' });
-    await expect(body).toHaveValue(/## 草稿/);
-    await body.fill('## 草稿改\n\n- [x] 第一件事');
-    await drawer.getByRole('button', { name: '保存' }).click();
+    const body = drawer.locator('page-editor [contenteditable=true]').first();
+    await expect(body).toContainText('草稿');
+    await body.click(); await page.keyboard.press('End'); await page.keyboard.insertText('改');
+    await drawer.getByRole('button', { name: '保存并关闭', exact:true }).click();
     await expect(drawer).toHaveCount(0);
-    const noteCard = page.getByTestId('reading-card').filter({ hasText: '草稿改' });
+    const noteCard = page.getByTestId('reading-card').filter({ hasText: '草稿' }).filter({ hasText: '改' });
     await expect(noteCard).toContainText('已编辑');
   });
 
@@ -131,23 +131,20 @@ test.describe('阅读', () => {
     await expect(page.getByTestId('reading-card')).toHaveCount(3);
   });
 
-  test('note drawer inserts markdown at the cursor and Escape closes it', async ({ page }) => {
+  test('note drawer inserts markdown at the cursor and Escape flushes autosave before closing', async ({ page }) => {
     await openReading(page);
     const input = page.getByLabel('收件箱输入：链接存文章，文本记随记');
     await input.fill('正文开头');
     await page.locator('.inbox-add').getByRole('button', { name: '存入随记' }).click();
     await page.getByTestId('reading-card').filter({ hasText: '正文开头' }).locator('.reading-card__open').click();
-    const body = page.getByRole('textbox', { name: '随记正文（Markdown）' });
-    // 光标在文本末尾：工具条把任务语法插进光标处。
-    await body.click();
-    await page.getByRole('dialog', { name: '编辑随记' }).getByRole('button', { name: '☑ 任务' }).click();
-    await expect(body).toHaveValue(/正文开头\n- \[ \] /);
-    // Escape 是 dialog 原生关闭：未保存的插入被丢弃（显式保存才落库）。
+    const body = page.locator('page-editor [contenteditable=true]').first();
+    await expect(body).toContainText('正文开头');
+    await body.click(); await page.keyboard.press('End'); await page.keyboard.insertText('补充');
     await body.press('Escape');
     await expect(page.getByRole('dialog', { name: '编辑随记' })).toHaveCount(0);
-    await page.getByTestId('reading-card').filter({ hasText: '正文开头' }).locator('.reading-card__open').click();
-    await expect(body).toHaveValue('正文开头');
-    await page.getByRole('dialog', { name: '编辑随记' }).getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('reading-card').filter({ hasText: '正文开头' }).filter({hasText:'补充'}).locator('.reading-card__open').click();
+    await expect(page.locator('page-editor')).toContainText('补充');
+    await page.getByRole('dialog', { name: '编辑随记' }).getByRole('button', { name: '关闭', exact: true }).click();
     await expect(page.getByRole('dialog', { name: '编辑随记' })).toHaveCount(0);
   });
 
@@ -157,11 +154,12 @@ test.describe('阅读', () => {
     await input.fill('快捷键保存的随记');
     await page.locator('.inbox-add').getByRole('button', { name: '存入随记' }).click();
     await page.getByTestId('reading-card').filter({ hasText: '快捷键保存的随记' }).locator('.reading-card__open').click();
-    const body = page.getByRole('textbox', { name: '随记正文（Markdown）' });
-    await body.fill('快捷键保存的随记（改）');
+    const body = page.locator('page-editor [contenteditable=true]').first();
+    await expect(body).toContainText('快捷键保存的随记');
+    await body.click(); await page.keyboard.press('End'); await page.keyboard.insertText('（改）');
     await body.press('ControlOrMeta+Enter');
     await expect(page.getByRole('dialog', { name: '编辑随记' })).toHaveCount(0);
-    await expect(page.getByTestId('reading-card').filter({ hasText: '快捷键保存的随记（改）' })).toHaveCount(1);
+    await expect(page.getByTestId('reading-card').filter({ hasText: '快捷键保存的随记' }).filter({hasText:'（改）'})).toHaveCount(1);
   });
 
   test('note delete asks for confirmation', async ({ page }) => {
@@ -187,17 +185,20 @@ test.describe('阅读', () => {
     // 入口：收件箱工具行（随记视图已移出导航）。点击会切视图并卸载按钮，
     // 用 dispatchEvent 绕开 actionability 重试。
     await page.getByRole('button', { name: /随记分拣/ }).dispatchEvent('click');
-    await expect(page.getByRole('heading', { name: /随记/ })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '随记', exact:true })).toBeVisible();
     // 二级路径必须能回去：面包屑说明来路，返回键回到收件箱。
     const crumb = page.getByRole('navigation', { name: '面包屑' });
     await expect(crumb).toContainText('收件箱');
-    await expect(crumb).toContainText('随记分拣');
-    const ledger = page.locator('.capture-ledger');
+    await expect(crumb).toContainText('随记');
+    const ledger = page.locator('.capture-writing__list');
     const row = ledger.locator('.capture-item').filter({ hasText: '分拣闭环的随记' });
     await expect(row).toHaveCount(1);
     // 真实鼠标派发在该场景会挂起（行卸载时序），与「随记分拣」入口同法用
     // dispatchEvent；真机人工验收覆盖真实点击。
-    await row.getByRole('button', { name: /分拣为任务/ }).dispatchEvent('click');
+    await row.getByRole('button').click();
+    await page.getByRole('button', { name: '分拣全文为任务' }).click();
+    await expect(page.getByRole('dialog', {name:'确认分拣全文'})).toBeVisible();
+    await page.getByRole('button', {name:'确认创建任务'}).click();
     // 原话留档：分拣列表不再显示，但收件箱仍有这条随记。
     await expect(ledger.locator('.capture-item')).toHaveCount(0);
     await nav(page).click();
@@ -209,10 +210,10 @@ test.describe('阅读', () => {
 
     // 收件箱 → 随记分拣：面包屑 + 返回收件箱。
     await page.getByRole('button', { name: /随记分拣/ }).dispatchEvent('click');
-    await expect(page.getByRole('heading', { name: '随记，不急着承诺' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '随记', level: 1, exact: true })).toBeVisible();
     const crumb = page.getByRole('navigation', { name: '面包屑' });
     await expect(crumb).toContainText('收件箱');
-    await expect(crumb).toContainText('随记分拣');
+    await expect(crumb).toContainText('随记');
     await page.getByRole('button', { name: '返回收件箱' }).click();
     await expect(page.getByRole('heading', { name: '收件箱', level: 1 })).toBeVisible();
 
@@ -289,10 +290,12 @@ test.describe('阅读', () => {
     await expect(lightbox).toHaveCount(0);
   });
 
-  test('sidebar no longer lists the standalone capture view', async ({ page }) => {
+  test('sidebar lists standalone notes alongside the shared inbox', async ({ page }) => {
     await page.goto('/');
     const items = page.getByRole('navigation', { name: '主要视图' }).getByRole('button');
-    await expect(items.filter({ hasText: '随记' })).toHaveCount(0);
+    await expect(items.filter({ hasText: '随记' })).toHaveCount(1);
+    await items.filter({ hasText: '随记' }).click();
+    await expect(page.getByRole('heading',{name:'随记',level:1,exact:true})).toBeVisible();
     await expect(items.filter({ hasText: '收件箱' })).toHaveCount(1);
   });
 

@@ -17,6 +17,8 @@ import {
   type ReadingNetworkRoute,
 } from '../lib/reading';
 import { Icon } from './Icon';
+import { NoteWorkspace, clearNoteInk, flushNoteText, flushNoteInk } from './NoteWorkspace';
+import { noteDraftFor, discardNoteDraft } from '../lib/noteDraft';
 import { ReaderContextMenu } from './ReaderContextMenu';
 import { MobileSavedActions } from './MobileSavedActions';
 import { useArticleExport, openExportedFile, openExportedDir, DIR_MISSING_MESSAGE, type ExportNotice } from '../hooks/useArticleExport';
@@ -301,96 +303,22 @@ function NoteCard({
   );
 }
 
-/** 随记编辑抽屉（zj3fjt 贴底抽屉模式）：Markdown 源码直编，工具条在光标处插语法。 */
-function NoteDrawer({
-  draft,
-  saving,
-  lastEdited,
-  onChange,
-  onSave,
-  onDelete,
-  onClose,
-}: {
-  draft: string;
-  saving: boolean;
-  lastEdited: number | null;
-  onChange: (markdown: string) => void;
-  onSave: () => void;
-  onDelete: () => void;
-  onClose: () => void;
+/** Full-size workspace inside the existing inbox modal; closure waits for pending writes. */
+function NoteDrawer({ id, draft, persist, onDelete, onClose }: {
+  id: string; draft: string;
+  persist: (id: string, text: string, expected: string,rich?:import('../lib/noteDraft').RichRevision) => Promise<boolean>;
+  onDelete: () => void | Promise<void>; onClose: () => void;
 }) {
   const dialogRef = React.useRef<HTMLDialogElement>(null);
-  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
-  React.useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog || dialog.open) return;
-    dialog.showModal();
-    // showModal 会把初始焦点给第一个可聚焦元素（关闭按钮），这里显式交给
-    // 正文输入区：打开即可输入，关闭按钮不出现默认焦点描边。
-    textareaRef.current?.focus();
-  }, []);
-  // 工具条：在光标处插语法片段；有选区时包裹选中文本。
-  const insert = (before: string, after: string = '') => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const selected = draft.slice(start, end);
-    const next = draft.slice(0, start) + before + selected + after + draft.slice(end);
-    onChange(next);
-    requestAnimationFrame(() => {
-      textarea.focus();
-      const caret = start + before.length + selected.length;
-      textarea.setSelectionRange(caret, caret);
-    });
+  const close = async () => {
+    const entry = noteDraftFor(id, draft, (text, expected,rich) => persist(id, text, expected,rich));
+    if (await flushNoteText(id)&&await entry.flush()&&await flushNoteInk(id)) onClose();
   };
-  return (
-    <dialog ref={dialogRef} className="inbox-drawer" aria-label="编辑随记" onClose={onClose}>
-      <div className="inbox-drawer__head">
-        <span className="inbox-kind inbox-kind--note">随记</span>
-        <span className="inbox-drawer__title">编辑随记</span>
-        {lastEdited !== null && (
-          <time className="inbox-drawer__edited" dateTime={new Date(lastEdited).toISOString()} title={absoluteTime(lastEdited)}>
-            最后编辑 {relativeTime(lastEdited)}
-          </time>
-        )}
-        <button type="button" className="icon-action" aria-label="关闭" onClick={onClose}>
-          <Icon name="close" />
-        </button>
-      </div>
-      <textarea
-        ref={textareaRef}
-        className="inbox-drawer__body"
-        value={draft}
-        spellCheck={false}
-        aria-label="随记正文（Markdown）"
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-            event.preventDefault();
-            onSave();
-          }
-        }}
-      />
-      <div className="inbox-drawer__tools">
-        <button type="button" onClick={() => insert('**', '**')}><strong>B</strong></button>
-        <button type="button" onClick={() => insert('*', '*')}><em>I</em></button>
-        <button type="button" onClick={() => insert('\n- ', '')}>• 列表</button>
-        <button type="button" onClick={() => insert('\n- [ ] ', '')}>☑ 任务</button>
-        <button type="button" onClick={() => insert('\n---\n', '')}>— 线</button>
-      </div>
-      <div className="inbox-drawer__foot">
-        <button type="button" className="text-action" style={{ color: 'var(--danger)' }} disabled={saving} onClick={onDelete}>
-          删除
-        </button>
-        <span className="inbox-drawer__spacer" />
-        <span className="inbox-hint"><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd> 保存</span>
-        <button type="button" className="solid-action" disabled={saving || !draft.trim()} onClick={onSave}>
-          {saving ? '保存中…' : '保存'}
-        </button>
-      </div>
-    </dialog>
-  );
+  React.useEffect(() => { dialogRef.current?.showModal(); }, []);
+  return <dialog ref={dialogRef} className="inbox-drawer note-dialog" aria-label="编辑随记" onCancel={event=>{event.preventDefault();void close();}}>
+    <div className="note-dialog__head"><span>随记工作台</span><button type="button" className="icon-action" aria-label="关闭" onClick={()=>void close()}><Icon name="close"/></button></div>
+    <NoteWorkspace key={id} id={id} initial={draft} persist={persist} onClose={onClose} onDelete={onDelete}/>
+  </dialog>;
 }
 
 export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
@@ -404,7 +332,6 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
   const [settings] = useAppSettings();
   // 随记编辑抽屉：id + 当前 Markdown 草稿；「转为任务」走随记视图的分拣面板（§6）。
   const [noteEdit, setNoteEdit] = React.useState<{ id: string; title: string; markdown: string; lastEdited: number | null } | null>(null);
-  const [noteSaving, setNoteSaving] = React.useState(false);
   // 列表卡片右键另存为（sv2md9）：菜单记录文章与弹出位置，导出结果与阅读页同一套提示。
   const [exportMenu, setExportMenu] = React.useState<{ id: string; x: number; y: number } | null>(null);
   const [exportNotice, setExportNotice] = React.useState<ExportNotice | null>(null);
@@ -545,18 +472,12 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
     }
   };
 
-  const saveNote = async () => {
-    if (!noteEdit || noteSaving) return;
-    setNoteSaving(true);
-    const ok = await model.noteUpdate(noteEdit.id, noteEdit.markdown);
-    setNoteSaving(false);
-    if (ok) setNoteEdit(null);
-  };
-
   const removeNote = async () => {
     if (!noteEdit) return;
     if (!window.confirm(`删除随记「${noteEdit.title}」？`)) return;
-    await model.remove(noteEdit.id);
+    if (!(await model.remove(noteEdit.id))) return;
+    discardNoteDraft(noteEdit.id);
+    clearNoteInk(noteEdit.id);
     setNoteEdit(null);
   };
 
@@ -872,15 +793,8 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
         </div>
       )}
       {noteEdit && (
-        <NoteDrawer
-          draft={noteEdit.markdown}
-          saving={noteSaving}
-          lastEdited={noteEdit.lastEdited}
-          onChange={(markdown) => setNoteEdit((current) => (current ? { ...current, markdown } : current))}
-          onSave={() => void saveNote()}
-          onDelete={() => void removeNote()}
-          onClose={() => setNoteEdit(null)}
-        />
+        <NoteDrawer id={noteEdit.id} draft={noteEdit.markdown} persist={model.noteUpdate}
+          onDelete={removeNote} onClose={()=>setNoteEdit(null)} />
       )}
       {exportMenu && (
         <ReaderContextMenu

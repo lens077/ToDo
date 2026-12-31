@@ -67,8 +67,8 @@ test('mobile navigation uses a five-slot bottom tab bar', async ({ page }) => {
   expect(barBox!.y).toBeGreaterThanOrEqual(workspaceBox!.y + workspaceBox!.height - 1);
 
   const navButtons = bar.getByRole('button');
-  // MobileTabBar 的默认栏：三个可自定义视图 + 固定「我的」（随记视图已移出导航）。
-  const expectedNavLabels = ['目标', '收件箱', '总览', '我的'];
+  // MobileTabBar 的默认栏：四个可自定义视图 + 固定「我的」。
+  const expectedNavLabels = ['目标', '收件箱', '随记', '总览', '我的'];
   await expect(navButtons).toHaveCount(expectedNavLabels.length);
   const navLabels: Array<string | null> = [];
   for (const button of await navButtons.all()) {
@@ -116,11 +116,11 @@ test('stored tab order is normalized before it drives the bar', async ({ page })
   for (const button of await bar.getByRole('button').all()) {
     labels.push(await button.getAttribute('aria-label'));
   }
-  // 未知 id、重复项与已下线的「随记」静默丢弃，最多 6 项，最右仍是固定「我的」。
-  expect(labels).toEqual(['AI', '总览', '收件箱', '目标', '象限', '扫描与历史', '我的']);
+  // 未知 id 与重复项静默丢弃，随记可保留，最多 6 项，最右仍是固定「我的」。
+  expect(labels).toEqual(['AI', '随记', '总览', '收件箱', '目标', '象限', '我的']);
 
   const stored = await page.evaluate(() => JSON.parse(window.localStorage.getItem('todo.app-settings.v1') ?? '{}'));
-  expect(stored.mobileTabBar.order).toEqual(['ai', 'overview', 'reading', 'goal', 'quadrant', 'review']);
+  expect(stored.mobileTabBar.order).toEqual(['ai', 'capture', 'overview', 'reading', 'goal', 'quadrant']);
 });
 
 test('a stored bar with fewer than two views falls back to the default four', async ({ page }) => {
@@ -139,7 +139,7 @@ test('a stored bar with fewer than two views falls back to the default four', as
   for (const button of await page.getByRole('navigation', { name: '底部导航' }).getByRole('button').all()) {
     labels.push(await button.getAttribute('aria-label'));
   }
-  expect(labels).toEqual(['目标', '收件箱', '总览', '我的']);
+  expect(labels).toEqual(['目标', '收件箱', '随记', '总览', '我的']);
 });
 
 // 默认 Apple 风格：悬浮圆角栏，四周留缝（≈5px），不满宽不贴底。
@@ -200,19 +200,20 @@ test('tab editor adds and removes views within the two-to-six clamp', async ({ p
   await page.getByRole('button', { name: '我的' }).click();
   const editor = page.locator('.settings-tabs');
   await expect(editor).toBeVisible();
-  await expect(editor.locator('.tab-chip')).toHaveCount(3);
+  await expect(editor.locator('.tab-chip')).toHaveCount(4);
 
   await editor.getByRole('button', { name: '加入AI' }).click();
   await editor.getByRole('button', { name: '加入象限' }).click();
-  await editor.getByRole('button', { name: '加入规范' }).click();
   await expect(editor.locator('.tab-chip')).toHaveCount(6);
   await expect(editor.getByRole('status')).toContainText('最多 6 个视图');
   await expect(editor.getByRole('button', { name: '加入工作空间' })).toBeDisabled();
 
   await editor.getByRole('button', { name: '移除总览' }).click();
   await expect(editor.locator('.tab-chip')).toHaveCount(5);
+  await editor.getByRole('button', { name: '加入规范' }).click();
+  await expect(editor.locator('.tab-chip')).toHaveCount(6);
 
-  for (const label of ['移除AI', '移除象限', '移除目标']) {
+  for (const label of ['移除AI', '移除象限', '移除目标', '移除随记']) {
     await editor.getByRole('button', { name: label }).click();
   }
   await expect(editor.locator('.tab-chip')).toHaveCount(2);
@@ -242,7 +243,7 @@ test('inbox note drawer docks to the bottom on narrow screens', async ({ page })
   const viewport = page.viewportSize()!;
   expect(box).not.toBeNull();
   expect(viewport.height - (box!.y + box!.height)).toBeLessThanOrEqual(16);
-  await drawer.getByRole('button', { name: '关闭' }).click();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(drawer).toHaveCount(0);
 });
 

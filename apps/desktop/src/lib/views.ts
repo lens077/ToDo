@@ -7,10 +7,10 @@
 export const MAIN_VIEW_IDS = [
   'overview',
   'reading',
+  'capture',
   'workspaces',
   'goal',
   'quadrant',
-  'capture',
   'ai',
   'review',
   'intelligence',

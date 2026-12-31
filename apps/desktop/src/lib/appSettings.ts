@@ -40,7 +40,7 @@ export const OPEN_SESSION_MODES: ReadonlyArray<{ value: OpenSessionMode; label: 
  */
 export interface MobileTabBarPreference {
   order: MainView[];
-  version: 1;
+  version: 2;
 }
 
 /**
@@ -82,8 +82,8 @@ function isExportNamingMode(value: unknown): value is ExportNamingMode {
 }
 
 export const defaultMobileTabBar: MobileTabBarPreference = {
-  order: ['goal', 'reading', 'overview'],
-  version: 1,
+  order: ['goal', 'reading', 'capture', 'overview'],
+  version: 2,
 };
 
 /**
@@ -155,14 +155,12 @@ function isMobileTabStyle(value: unknown): value is MobileTabStyle {
 }
 
 function normalizeMobileTabBar(value: unknown): MobileTabBarPreference {
-  const raw = value && typeof value === 'object' ? (value as { order?: unknown }) : {};
+  const raw = value && typeof value === 'object' ? (value as { order?: unknown; version?: unknown }) : {};
   const seen = new Set<MainView>();
   const order: MainView[] = [];
   if (Array.isArray(raw.order)) {
     for (const id of raw.order) {
       // Unknown ids and repeats are dropped silently; only the first six stick.
-      // 随记视图移出 Tab 栏（A′）：入口收敛到收件箱工具行「随记分拣」。
-      if (id === 'capture') continue;
       if (!isMainView(id) || seen.has(id)) continue;
       seen.add(id);
       order.push(id);
@@ -170,8 +168,10 @@ function normalizeMobileTabBar(value: unknown): MobileTabBarPreference {
     }
   }
   // Fewer than two views is not a usable bar: fall back rather than prompt.
-  if (order.length < MOBILE_TAB_MIN) return { order: [...defaultMobileTabBar.order], version: 1 };
-  return { order, version: 1 };
+  // Upgrade only the exact former default. Other custom tab choices remain intact.
+  if (raw.version !== 2 && order.join(',') === 'goal,reading,overview') return { order: [...defaultMobileTabBar.order], version: 2 };
+  if (order.length < MOBILE_TAB_MIN) return { order: [...defaultMobileTabBar.order], version: 2 };
+  return { order, version: 2 };
 }
 
 function normalize(value: unknown): AppSettings {

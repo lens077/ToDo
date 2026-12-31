@@ -477,10 +477,49 @@ pub fn reading_note_update(
     state: State<'_, ReadingState>,
     id: String,
     markdown: String,
+    expected: Option<String>,
+    rich: Option<String>,
+    expected_rich: Option<String>,
 ) -> Result<ReadingArticleDetail, String> {
     state
         .store()?
-        .note_update(&id, &markdown)
+        .note_update_rich(
+            &id,
+            &markdown,
+            expected.as_deref(),
+            rich.as_deref(),
+            expected_rich.as_deref(),
+        )
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn reading_note_rich(
+    state: State<'_, ReadingState>,
+    id: String,
+) -> Result<Option<String>, String> {
+    state.store()?.note_rich(&id).map_err(|e| e.to_string())
+}
+
+/// Local handwritten marks, separate from text and existing text sync.
+#[tauri::command]
+pub fn reading_note_ink(state: State<'_, ReadingState>, id: String) -> Result<String, String> {
+    state
+        .store()?
+        .note_ink(&id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn reading_note_ink_update(
+    state: State<'_, ReadingState>,
+    id: String,
+    ink: String,
+    expected: String,
+) -> Result<(), String> {
+    state
+        .store()?
+        .note_ink_update(&id, &ink, &expected)
         .map_err(|error| error.to_string())
 }
 
@@ -966,6 +1005,134 @@ pub fn migrate_capture_inbox_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Tauri's own IPC dispatch/serde + real temporary SQLite. The MockRuntime
+    // does not launch a native WebView or call application setup/plugins.
+    // No global profile, clipboard, credentials or network are touched.
+    #[test]
+    fn note_ipc_isolated_cas_and_restart() {
+        use serde_json::{json, Value};
+        use tauri::ipc::{CallbackFn, InvokeBody};
+        use tauri::webview::InvokeRequest;
+        use tauri::{
+            test::{mock_builder, mock_context, noop_assets, MockRuntime},
+            App, WebviewWindowBuilder,
+        };
+
+        fn app(store: ReadingStore) -> App<MockRuntime> {
+            mock_builder()
+                .manage(ReadingState { store: Some(store) })
+                .invoke_handler(tauri::generate_handler![
+                    reading_note_append,
+                    reading_get,
+                    reading_note_update,
+                    reading_note_rich,
+                    reading_note_ink,
+                    reading_note_ink_update
+                ])
+                .build(mock_context(noop_assets()))
+                .unwrap()
+        }
+        fn invoke(
+            window: &tauri::WebviewWindow<MockRuntime>,
+            cmd: &str,
+            body: Value,
+        ) -> Result<Value, Value> {
+            tauri::test::get_ipc_response(
+                window,
+                InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+            )
+            .map(|response| response.deserialize::<Value>().unwrap())
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let original = "# 原始\n\n- [ ] 待办\n";
+        let next = "# 原始\n\n- [ ] 待办\n\n新段\n";
+        let ink = r#"{"version":2,"strokes":[{"tool":"pen","width":5,"points":[[1,2],[4,6]]}]}"#;
+        let instance = app(ReadingStore::new(temp.path()));
+        let window = WebviewWindowBuilder::new(&instance, "main", Default::default())
+            .build()
+            .unwrap();
+        let created = invoke(&window, "reading_note_append", json!({"markdown":original})).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["markdown"], original);
+        assert_eq!(
+            invoke(&window, "reading_note_rich", json!({"id":id})).unwrap(),
+            Value::Null
+        );
+        let rich = json!({"version":1,"markdown":next,"original":original,
+            "blocks":[{"type":"block","id":"p1","flavour":"affine:paragraph","version":1,
+                "props":{"type":"text","text":{"$blocksuite:internal:text$":true,"delta":[{"insert":"新段"}]},"collapsed":false},"children":[]},
+                {"type":"block","id":"p2","flavour":"affine:paragraph","version":1,
+                "props":{"type":"text","text":{"$blocksuite:internal:text$":true,"delta":[]},"collapsed":false},"children":[]}]
+        }).to_string();
+        let saved = invoke(
+            &window,
+            "reading_note_update",
+            json!({
+                "id":id,"markdown":next,"expected":original,"rich":rich,"expectedRich":null
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["markdown"], next);
+        invoke(
+            &window,
+            "reading_note_ink_update",
+            json!({"id":id,"ink":ink,"expected":"[]"}),
+        )
+        .unwrap();
+        let revised = rich.replace("p2", "p3");
+        // Projection unchanged; stale rich token alone still rejects a second writer.
+        assert!(invoke(
+            &window,
+            "reading_note_update",
+            json!({
+                "id":id,"markdown":next,"expected":next,"rich":revised,"expectedRich":null
+            })
+        )
+        .is_err());
+        assert!(invoke(
+            &window,
+            "reading_note_update",
+            json!({
+                "id":id,"markdown":"old writer","expected":next
+            })
+        )
+        .is_err());
+        invoke(
+            &window,
+            "reading_note_update",
+            json!({
+                "id":id,"markdown":next,"expected":next,"rich":revised,"expectedRich":rich
+            }),
+        )
+        .unwrap();
+        drop(window);
+        drop(instance);
+        let restarted = app(ReadingStore::new(temp.path()));
+        let window = WebviewWindowBuilder::new(&restarted, "main", Default::default())
+            .build()
+            .unwrap();
+        assert_eq!(
+            invoke(&window, "reading_get", json!({"id":id})).unwrap()["markdown"],
+            next
+        );
+        assert_eq!(
+            invoke(&window, "reading_note_rich", json!({"id":id})).unwrap(),
+            revised
+        );
+        assert_eq!(
+            invoke(&window, "reading_note_ink", json!({"id":id})).unwrap(),
+            ink
+        );
+    }
 
     #[test]
     fn share_deep_link_parses_open_and_save() {

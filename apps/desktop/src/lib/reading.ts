@@ -414,6 +414,8 @@ const MOCK_BODY = `
 `;
 
 
+const mockInk = new Map<string,string>();
+const mockRich=new Map<string,string>();
 const mockArticles: ReadingArticleDetail[] = [
   {
     id: 'rmock1',
@@ -538,6 +540,12 @@ function mockFind(id: string): ReadingArticleDetail {
 }
 
 let mockSequence = 3;
+// Explicit opt-in only for the isolated browser review. Production and normal tests stay in-memory.
+const previewKey='virgo-isolated-note-preview-v1';
+const persistPreview=()=>{if(import.meta.env.VITE_ISOLATED_NOTE_PREVIEW==='1' && typeof localStorage!=='undefined')localStorage.setItem(previewKey,JSON.stringify({notes:mockArticles.filter(n=>n.kind==='note'),ink:[...mockInk],rich:[...mockRich],sequence:mockSequence,noteSequence:mockNoteSequence}));};
+if(import.meta.env.VITE_ISOLATED_NOTE_PREVIEW==='1' && typeof localStorage!=='undefined'){
+ try{const saved=JSON.parse(localStorage.getItem(previewKey)??'null');if(saved){mockArticles.unshift(...saved.notes);for(const [k,v] of saved.ink)mockInk.set(k,v);for(const [k,v] of saved.rich)mockRich.set(k,v);mockSequence=saved.sequence;mockNoteSequence=saved.noteSequence??(Math.max(0,...saved.notes.map((n:ReadingArticleDetail)=>Number(n.id.replace("rnote",""))||0))+1);}}catch{ /* do not overwrite invalid saved data on load */ }
+}
 
 
 /**
@@ -602,25 +610,26 @@ export const reading = {
       context: emptyContext(),
     };
     mockArticles.unshift(detail);
+    persistPreview();
     return detail;
   },
 
   /** 新增随记（统一收件箱 A′）：Markdown 直存，标题从正文派生。 */
   async noteAppend(markdown: string): Promise<ReadingArticleDetail> {
     if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_note_append', { markdown });
-    const trimmed = markdown.trim();
-    if (!trimmed) throw new ReadingError('随记内容为空');
+    if (!markdown.trim()) throw new ReadingError('随记内容为空');
+    if (new TextEncoder().encode(markdown).length > 24 * 1024 * 1024) throw new ReadingError('随记内容过大');
     const id = `rnote${mockNoteSequence++}`;
     const detail: ReadingArticleDetail = {
       id,
       url: `note://${id}`,
-      title: mockNoteTitle(trimmed),
+      title: mockNoteTitle(markdown),
       site_name: '',
-      excerpt: mockNotePlainText(trimmed).slice(0, 120),
+      excerpt: mockNotePlainText(markdown).slice(0, 120),
       byline: null,
       cover_path: null,
-      word_count: trimmed.length,
-      reading_minutes: Math.max(1, Math.ceil(trimmed.length / 400)),
+      word_count: markdown.length,
+      reading_minutes: Math.max(1, Math.ceil(markdown.length / 400)),
       added_at: Date.now(),
       last_opened_at: null,
       progress_percent: 0,
@@ -631,31 +640,54 @@ export const reading = {
       parse_error: '',
       kind: 'note',
       updated_at: Date.now(),
-      content_html: mockNoteHtml(trimmed),
-      markdown: trimmed,
+      content_html: mockNoteHtml(markdown),
+      markdown: markdown,
       image_dir: '',
       annotations: [],
       context: emptyContext(),
     };
     mockArticles.unshift(detail);
+    persistPreview();
     return detail;
   },
 
   /** 编辑随记：整篇重渲染并刷新 updated_at（同步冲突裁决用）。 */
-  async noteUpdate(id: string, markdown: string): Promise<ReadingArticleDetail> {
-    if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_note_update', { id, markdown });
+  async noteUpdate(id: string, markdown: string, expected?: string, revision?:import('./noteDraft').RichRevision): Promise<ReadingArticleDetail> {
+    if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_note_update', { id, markdown, expected,rich:revision?.rich,expectedRich:revision?.expectedRich });
+    if((mockRich.get(id)??null)!==(revision?.expectedRich??null))throw new ReadingError('随记已被其他会话修改');
     const found = mockFind(id);
     if (found.kind !== 'note') throw new ReadingError('该条目不是随记');
-    const trimmed = markdown.trim();
-    if (!trimmed) throw new ReadingError('随记内容为空');
-    found.title = mockNoteTitle(trimmed);
-    found.excerpt = mockNotePlainText(trimmed).slice(0, 120);
-    found.word_count = trimmed.length;
-    found.reading_minutes = Math.max(1, Math.ceil(trimmed.length / 400));
+    if (expected !== undefined && (found.markdown ?? '') !== expected) throw new ReadingError('随记已被其他会话修改，请复制当前文字并重新打开。');
+    if (!markdown.trim()) throw new ReadingError('随记内容为空');
+    if (new TextEncoder().encode(markdown).length > 24 * 1024 * 1024) throw new ReadingError('随记内容过大');
+    found.title = mockNoteTitle(markdown);
+    found.excerpt = mockNotePlainText(markdown).slice(0, 120);
+    found.word_count = markdown.length;
+    found.reading_minutes = Math.max(1, Math.ceil(markdown.length / 400));
     found.updated_at = Date.now();
-    found.content_html = mockNoteHtml(trimmed);
-    found.markdown = trimmed;
+    found.content_html = mockNoteHtml(markdown);
+    found.markdown = markdown;
+    if(revision)mockRich.set(id,revision.rich);
+    persistPreview();
     return { ...found, annotations: [...found.annotations] };
+  },
+
+  async noteRich(id:string):Promise<string|null>{
+    if(isTauriRuntime())return call<string|null>('reading_note_rich',{id});
+    mockFind(id);return mockRich.get(id)??null;
+  },
+  /** Native note ink is local-only. Browser mocks are deliberately session-local. */
+  async noteInk(id: string): Promise<string> {
+    if (isTauriRuntime()) return call<string>('reading_note_ink', { id });
+    const found = mockFind(id);
+    if (found.kind !== 'note') throw new ReadingError('该条目不是随记');
+    return mockInk.get(id) ?? '[]';
+  },
+  async noteInkUpdate(id: string, ink: string, expected: string): Promise<void> {
+    if (isTauriRuntime()) return call<void>('reading_note_ink_update', { id, ink, expected });
+    const found = mockFind(id);
+    if (found.kind !== 'note' || (mockInk.get(id) ?? '[]') !== expected) throw new ReadingError('笔迹已被其他会话修改');
+    mockInk.set(id, ink);persistPreview();
   },
 
   /** 打开本地文件导入：html/md → 文章，txt → 随记；同内容重复导入去重回跳。 */
@@ -816,6 +848,7 @@ export const reading = {
     if (isTauriRuntime()) return call<void>('reading_remove', { id });
     const index = mockArticles.findIndex((article) => article.id === id);
     if (index >= 0) mockArticles.splice(index, 1);
+    mockInk.delete(id);mockRich.delete(id);persistPreview();
   },
 
   /** 另存为 HTML / Markdown：在所选目录下建包裹目录（正文 + img/），命名用前后缀。 */
