@@ -27,7 +27,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage();
   const put = (path, bytes) => outputs.set(path, Buffer.from(bytes));
-  const png = async (size, { mode = 'dark', mono = false, micro = false, shell = 'tile' } = {}) => {
+  const png = async (size, { mode = 'light', mono = false, micro = false, shell = 'tile' } = {}) => {
     const key = [size, mode, mono, micro, shell].join('/');
     if (pngCache.has(key)) return pngCache.get(key);
     const svg = masters.get(mode + (mono ? '-mono' : '') + (micro ? '-micro16' : ''));
@@ -77,6 +77,26 @@ try {
     pngCache.set(key, bytes);
     return bytes;
   };
+  // Owner selected the deployed light ICO and its R4-A source as the sole
+  // appearance. Preserve exact approved exports; only render sizes/shells that
+  // do not already exist in that approved asset set.
+  for (const [path, size, micro, shell, expected] of [
+    ['apps/desktop/icon/icon-light-1024.png', 1024, false, 'tile', 'd7b88cdeff64717c31098f66e1b720d6e0ab4db54437089d34f93a5e84c0111d'],
+    ['apps/desktop/public/brand-mark-light.png', 44, true, 'tile', '5c11d912c6f3f9490b33434f618052e92a7bac615320b51daf454f6cd83034ec'],
+    ['web/public/brand-mark-light.png', 84, false, 'tile', '9137ef11354ad12dfc58ef187ef5807823a161d8a018e27100445481e6b143a9'],
+    ['web/public/favicon.png', 16, true, 'tile', 'f871d984be8c2bbc69fd486ac203ea4921d8d2df9ae973338495016794b4ab18'],
+  ]) {
+    const bytes = await readFile(resolve(root, path));
+    if (hash(bytes) !== expected) throw Error('Approved raster changed: ' + path);
+    pngCache.set([size, 'light', false, micro, shell].join('/'), bytes);
+  }
+  const approvedIco = await readFile(resolve(root, 'web/public/favicon.ico'));
+  if (hash(approvedIco) !== '7a7e0a3a9f6dc111ed7e4f558d51f3eae4f23147885dd986b0575a4dcf13d68d') throw Error('Approved live ICO changed');
+  for (let i = 0; i < approvedIco.readUInt16LE(4); i++) {
+    const pos = 6 + 16 * i, size = approvedIco[pos] || 256;
+    const offset = approvedIco.readUInt32LE(pos + 12), length = approvedIco.readUInt32LE(pos + 8);
+    pngCache.set([size, 'light', false, size <= 24, 'tile'].join('/'), approvedIco.subarray(offset, offset + length));
+  }
   const putPng = async (path, size, opts) => put(path, await png(size, opts));
   const ico = async (sizes, mode) => {
     const header = Buffer.alloc(6 + sizes.length * 16);
@@ -114,11 +134,11 @@ try {
     return Buffer.concat([head, ...frames]);
   };
   for (const mode of ['light', 'dark']) {
-    await putPng(desktop + '/icon/icon-' + mode + '-1024.png', 1024, { mode });
-    await putPng(desktop + '/public/brand-mark-' + mode + '.png', 44, { mode, micro: true });
-    await putPng('web/public/brand-mark-' + mode + '.png', 84, { mode });
+    await putPng(desktop + '/icon/icon-' + mode + '-1024.png', 1024, { mode: 'light' });
+    await putPng(desktop + '/public/brand-mark-' + mode + '.png', 44, { mode: 'light', micro: true });
+    await putPng('web/public/brand-mark-' + mode + '.png', 84, { mode: 'light' });
     for (const dir of [desktop + '/public', 'web/public']) {
-      await putPng(dir + '/favicon-' + mode + '.png', 16, { mode, micro: true, shell: 'none' });
+      await putPng(dir + '/favicon-' + mode + '.png', 16, { mode: 'light', micro: true });
     }
   }
   for (const dir of [desktop + '/public', 'web/public']) {
@@ -137,15 +157,15 @@ try {
     await putPng(bundle + name + '.png', size);
   }
   put(bundle + 'icon.icns', await icns());
-  put(bundle + 'icon.ico', await ico([16, 24, 32, 48, 64, 128, 256], 'dark'));
+  put(bundle + 'icon.ico', await ico([16, 24, 32, 48, 64, 128, 256], 'light'));
 
   const ns = 'xmlns:android="http://schemas.android.com/apk/res/android"';
   const xml = (body) => '<?xml version="1.0" encoding="utf-8"?>\n<!-- Generated from Virgo R4 A; see scripts/generate-brand-icons.mjs. -->\n' + body + '\n';
   put(android + '/drawable/ic_launcher_background.xml', xml(`<vector ${ns}
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="${palette.dark}" android:pathData="M0,0H108V108H0Z" />
+    <path android:fillColor="${palette.light}" android:pathData="M0,0H108V108H0Z" />
 </vector>`));
-  const mono = masters.get('dark-mono');
+  const mono = masters.get('light-mono');
   const paths = [...mono.matchAll(/<path d="([^"]+)" fill="none" stroke="(#[0-9a-f]{6})" stroke-width="([\d.]+)" stroke-linecap="round" stroke-linejoin="round"\s*\/>/g)];
   if (paths.length !== 4 || new Set(paths.map(([, , stroke]) => stroke)).size !== 1) throw Error('Unexpected Android mono source');
   put(android + '/drawable-v24/ic_launcher_foreground.xml', xml(`<vector ${ns}
@@ -174,8 +194,11 @@ ${paths.map(([, d, color, width]) => `        <path android:pathData="${d}" andr
       const disk = await readFile(full).catch((err) => { if (err.code === 'ENOENT') return null; throw err; });
       if (!disk?.equals(bytes)) mismatches.push(relative(root, full));
     } else {
-      await mkdir(dirname(full), { recursive: true });
-      await writeFile(full, bytes);
+      const disk = await readFile(full).catch((err) => { if (err.code === 'ENOENT') return null; throw err; });
+      if (!disk?.equals(bytes)) {
+        await mkdir(dirname(full), { recursive: true });
+        await writeFile(full, bytes);
+      }
     }
   }
   if (mismatches.length) throw Error('Generated assets differ:\n' + mismatches.join('\n'));
