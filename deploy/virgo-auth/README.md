@@ -91,7 +91,8 @@ EOF
 #    virgo-auth-db    url=postgres://app:<pw>@pg-main-rw.postgresql:5432/virgo_auth?sslmode=verify-full&sslrootcert=/etc/virgo-pg/ca.crt
 #    virgo-pg-ca      ca.crt（从 postgresql/pg-main-ca 复制，Secret 不能跨命名空间挂载）
 
-# 3. 构建镜像并推 TCR（node4 有 docker；FROM alpine + 静态二进制）
+# 3. 使用 go.mod 中指定的 Go 工具链构建静态二进制；镜像仅复制预构建产物。
+#    本机版本检查：GOTOOLCHAIN=local go version；CI 从 go.mod 读取 Go 版本。
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/imgbuild/virgo-auth ./cmd/virgo-auth
 scp /tmp/imgbuild/virgo-auth node4:/tmp/imgbuild/     # 与 Dockerfile 同目录
 ssh node4 'cd /tmp/imgbuild && docker build -t ccr.ccs.tencentyun.com/sumery/virgo-auth:<tag> . && docker push ...'

@@ -1629,3 +1629,8 @@ r4基线568be66；独立Kotlin生产类 JVM probe 19断言、TS/build、Android 
 - 用户取消接入任务 `ovy2ij`；旧 Makefile 配置、帮助入口、发布目标及脚本已移除。不改变 Cloudflare Pages、EdgeOne Pages、集群或官网代码。
 - 实测 `make -n` 对比原 Makefile：15 个现有站点发布目标的命令逐字相同；Trae 目标返回无规则（exit 2），帮助不再列出；项目合同检查通过。
 - OPC 产品登记对应的公开 Trae 站仍响应 HTTP 200，官方 CLI 预检缺会话上下文（exit 3），未执行线上删除或部署。
+
+## 2026-12-31 virgo-auth Go 工具链统一
+
+- 按用户统一 Go 版本，将 `deploy/virgo-auth/go.mod` 从 1.25.0 提升至 1.27.5；CI 已从该文件读取版本，无需重复固定。运行镜像只复制静态二进制，Alpine 基础镜像不变。
+- 本机实际 Go 1.27.5：`go mod tidy -diff` 无变化、`go mod verify` 通过、三组测试包通过（禁用外部 PostgreSQL DSN）、`go vet ./...`、本机 `go build ./...` 与 Linux amd64 无 CGO 交叉构建均通过。无依赖版本变化、未发布或连接真实服务。
