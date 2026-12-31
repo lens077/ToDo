@@ -18,6 +18,7 @@ import {
 } from '../lib/reading';
 import { Icon } from './Icon';
 import { ReaderContextMenu } from './ReaderContextMenu';
+import { MobileSavedActions } from './MobileSavedActions';
 import { useArticleExport, openExportedFile, openExportedDir, DIR_MISSING_MESSAGE, type ExportNotice } from '../hooks/useArticleExport';
 import { listExportRecords, clearExportRecord, type ReadingExportRecord } from '../lib/readingExportRecords';
 import { isAndroidRuntime } from '../lib/platform';
@@ -75,6 +76,7 @@ interface ReadingCardProps {
   onRetry: (id: string) => void;
   /** 常驻「打开目录」：失败时由调用方切换成「重新下载」提示。 */
   onOpenSavedDir: (record: ReadingExportRecord) => void;
+  onResaveHtml: (id: string) => void;
   /** 右键卡片直接弹「另存为」菜单，不必先进文章（sv2md9）。 */
   onExportMenu: (id: string, position: { x: number; y: number }) => void;
 }
@@ -84,7 +86,7 @@ function displayExcerpt(excerpt: string): string {
   return excerpt.replace(/^(原创[，,]?\s*)(\S+)\s+(.+)$/, '$1$2 · $3');
 }
 
-function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRemove, onRetry, onOpenSavedDir, onExportMenu }: ReadingCardProps) {
+function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRemove, onRetry, onOpenSavedDir, onResaveHtml, onExportMenu }: ReadingCardProps) {
   const state = readingState(article);
   const percent = state === 'read' ? 100 : article.progress_percent;
   const parsing = article.parse_status === 'pending';
@@ -155,9 +157,14 @@ function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRe
         )}
         {savedDir && (
           <div className="reading-card__saved">
-            <span className="reading-chip reading-chip--saved" title={savedDir.dir}>
-              <Icon name="folder" />已保存
-            </span>
+            {isAndroidRuntime() ? (
+              <details className="reading-mobile-saved-menu">
+                <summary className="reading-chip reading-chip--saved" title={savedDir.dir}><Icon name="folder" />已保存</summary>
+                <MobileSavedActions record={savedDir} onResave={() => onResaveHtml(savedDir.articleId)} />
+              </details>
+            ) : (
+              <span className="reading-chip reading-chip--saved" title={savedDir.dir}><Icon name="folder" />已保存</span>
+            )}
             {/* Android 的导出落在 MediaStore/SAF 里，没有可按路径打开的目录。 */}
             {!isAndroidRuntime() && (
               <button
@@ -799,6 +806,12 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
                   <Icon name="folder" /> 打开目录
                 </button>
               )}
+              {exportNotice.mobile && exportNotice.path && exportNotice.redownload && (
+                <MobileSavedActions
+                  record={{ articleId: exportNotice.redownload.id, path: exportNotice.path, uri: exportNotice.uri, receiptId: exportNotice.receiptId, format: exportNotice.redownload.format }}
+                  onResave={() => { if (exportNotice.redownload) void exportArticle(exportNotice.redownload.id, 'html'); }}
+                />
+              )}
               {!exportNotice.mobile && exportNotice.dir && (
                 <button type="button" onClick={() => void copyExportPath(exportNotice.dir ?? '')}>
                   {copiedPath ? <Icon name="check" /> : <Icon name="copy" />} {copiedPath ? '已复制' : '复制路径'}
@@ -848,6 +861,7 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
                 }}
                 onRetry={(id) => void model.retryParse(id)}
                 onOpenSavedDir={(record) => void openSavedDirFromCard(record)}
+                onResaveHtml={(id) => void exportArticle(id, 'html')}
                 onExportMenu={(id, position) => {
                   if (exportBusy) return;
                   setExportMenu({ id, ...position });

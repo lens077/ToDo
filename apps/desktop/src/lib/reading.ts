@@ -120,6 +120,7 @@ export interface ReadingExportResult {
  * `uri` 是主文件的 content:// 地址，用来交给系统查看器打开。 */
 export interface MobileExportResult extends ReadingExportResult {
   uri?: string;
+  receipt_id?: string;
 }
 
 function emptyContext(): ReadingContext {
@@ -833,6 +834,18 @@ export const reading = {
       return call<MobileExportResult>('reading_export_article_mobile', { id, format, prefix: naming.prefix, suffix: naming.suffix, route });
     }
     throw new Error('浏览器版不支持另存到手机目录，请使用桌面端或 Android 应用。');
+  },
+
+  /** Android native clipboard: copy the saved relative location plus the recorded content URI. */
+  async copySavedLocation(path: string, uri: string): Promise<void> {
+    if (isTauriRuntime()) return call<void>('reading_copy_saved_location', { path, uri });
+    throw new Error('请使用 Android 应用复制保存位置。');
+  },
+
+  /** The native receipt, not a renderer-provided file list, bounds the ZIP. */
+  async shareSavedArticle(id: string, receiptId: string): Promise<void> {
+    if (isTauriRuntime()) return call<void>('reading_share_saved_article', { id, receiptId });
+    throw new Error('请使用 Android 应用分享完整文章包。');
   },
 
   /** Android：用 content:// 地址交给系统查看器打开导出的正文。 */

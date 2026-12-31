@@ -1606,3 +1606,7 @@ file=…/images/<id>/cover.jpg size=843848
 - 基线 568be66d81：缺省超时10秒、缺省代理回环地址（未自动启用），已设自定义/清空保存语义不变。导入、重试、另存文档使用显式路由；代理模式不得隐式回到直连，未完全下载的图片保留链接并提示。
 - 实测 Rust HTTP fixture 11/11（0.47秒），todo-desktop 本地 cargo check、TS typecheck、Vite 构建通过；Chromium 3/3（12.3秒），1440/768/390 × 浅深，36张候选/基线截图。浏览器 mock 只证明界面行为；原生路径由真实本机 HTTP fixture 证明。
 - 未触及公网、真实账户、Android设备和正式部署。多工作树合并后需复验。
+
+## 2026-12-30 Android 保存后交接（隔离候选）
+
+r4基线568be66；独立Kotlin生产类 JVM probe 19断言、TS/build、Android synthetic IPC Chromium 3/3、两轮真实 Android ARM64 release 构建、Android17全新断网 emulator 真正 MediaStore/SAF保存两图片，SAF重启后本地测试接收器通过系统 chooser 只读提取 ZIP三项，离线HTML图均16×16，0 HTTP；原生剪贴板真实粘贴相对路径与content URI。删除合成已保存图片后Share拒绝、回到重新保存，未打开chooser；末尾简短错误文案仅最终 Kotlin compile 通过、尚未重构整包。证据和边界 `.project/design/android-export-share-20261230/README.md`；未用真机、真实资料或正式签名/发布。

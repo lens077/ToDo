@@ -718,6 +718,7 @@ pub struct MobileExportResult {
     pub images: u32,
     pub network_warning: Option<String>,
     pub uri: Option<String>,
+    pub receipt_id: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -752,6 +753,7 @@ pub async fn reading_export_article_mobile(
         prefix: prefix.unwrap_or_default(),
         suffix: suffix.unwrap_or_default(),
     };
+    let receipt_article = (format == ReadingExportFormat::Html).then(|| id.clone());
     let staging = export_staging_dir()?;
     let export_dir = staging.join("bundle");
     let outcome = async {
@@ -769,10 +771,11 @@ pub async fn reading_export_article_mobile(
         .map_err(|error| error.to_string())?;
         let published = match target {
             crate::uri::ExportTarget::Downloads => {
-                crate::uri::publish_download(&exported.dir, "Virgo").await?
+                crate::uri::publish_download(&exported.dir, "Virgo", receipt_article.as_deref())
+                    .await?
             }
             crate::uri::ExportTarget::Tree { uri, .. } => {
-                crate::uri::publish_tree(&uri, &exported.dir).await?
+                crate::uri::publish_tree(&uri, &exported.dir, receipt_article.as_deref()).await?
             }
         };
         Ok::<MobileExportResult, String>(MobileExportResult {
@@ -781,6 +784,7 @@ pub async fn reading_export_article_mobile(
             images: exported.images,
             network_warning: exported.network_warning,
             uri: published.uri,
+            receipt_id: published.receipt_id,
         })
     }
     .await;
@@ -811,6 +815,30 @@ pub async fn reading_open_exported_mobile(uri: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn reading_open_exported_mobile(_uri: String) -> Result<(), String> {
     Err("打开手机文件只在 Android 上可用".to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn reading_copy_saved_location(path: String, uri: String) -> Result<(), String> {
+    crate::uri::copy_saved_location(&path, &uri).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub async fn reading_copy_saved_location(_path: String, _uri: String) -> Result<(), String> {
+    Err("复制 Android 保存位置只在 Android 上可用".to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn reading_share_saved_article(id: String, receipt_id: String) -> Result<(), String> {
+    crate::uri::share_saved_article(&id, &receipt_id).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub async fn reading_share_saved_article(_id: String, _receipt_id: String) -> Result<(), String> {
+    Err("分享 Android 文章包只在 Android 上可用".to_string())
 }
 
 /// 全量对账：本地阅读库 ↔ todo-sync 服务器。网络往返阻塞，走 blocking pool。

@@ -3031,3 +3031,23 @@
 .reading-route-choice { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--ink-2); font-size: 12px; min-width: 0; }
 .reading-route-choice select { min-height: 32px; max-width: 100%; color: var(--ink); background: var(--panel); border: 1px solid var(--hairline-2); border-radius: var(--radius-control); padding: 3px 8px; font: inherit; }
 @media (max-width: 719px) { .reading-proxy-input input { min-height: 46px; } .reading-route-choice select { min-height: 44px; } }
+
+/* Android saved article actions: narrow layout, native location rather than PC absolute paths. */
+.reading-mobile-saved-menu { max-width: 100%; position: relative; }
+.reading-mobile-saved-menu summary { cursor: pointer; min-height: 44px; padding-inline: 8px; list-style: none; }
+.reading-mobile-saved-menu summary::-webkit-details-marker { display: none; }
+.reading-mobile-saved-menu[open] { width: 100%; }
+.reading-mobile-saved-actions { display: flex; flex-flow: row wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.reading-mobile-saved-actions button, .reading-notice--actions .reading-mobile-saved-actions button { min-height: 44px; white-space: normal; }
+.reading-mobile-saved-message { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.reading-mobile-saved-message[role="alert"] { color: var(--danger, var(--ink)); }
+.reading-notice--actions:has(.reading-mobile-saved-actions) { flex-wrap: wrap; }
+.reading-notice--actions:has(.reading-mobile-saved-actions) .reading-notice__message { overflow-wrap: anywhere; min-width: 0; }
+/* The full path must never compete for a tiny flex remainder beside the three actions. */
+.reading-notice--actions:has(.reading-mobile-saved-actions) .reading-notice__message { flex: 1 0 100%; max-width: 100%; }
+.reading-notice--actions:has(.reading-mobile-saved-actions) > button { min-height: 44px; }
+.reading-notice--actions:has(.reading-mobile-saved-actions) > .reading-mobile-saved-actions { flex: 1 1 220px; }
+@media (max-width: 720px) {
+  .reading-card__side:has(.reading-mobile-saved-menu[open]) { flex-wrap: wrap; }
+  .reading-card__saved:has(.reading-mobile-saved-menu[open]) { order: 3; flex: 1 1 100%; min-width: 0; }
+}

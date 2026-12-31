@@ -4,6 +4,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -14,6 +17,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
+import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -22,6 +26,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 @InvokeArg
 class ReadUriArgs {
@@ -38,12 +43,26 @@ class PickProjectArgs {
 class PublishDownloadArgs {
   var sourceDir: String = ""
   var relativeDir: String = "Virgo"
+  var articleId: String? = null
 }
 
 @InvokeArg
 class PublishTreeArgs {
   var treeUri: String = ""
   var sourceDir: String = ""
+  var articleId: String? = null
+}
+
+@InvokeArg
+class ShareSavedArticleArgs {
+  var articleId: String = ""
+  var receiptId: String = ""
+}
+
+@InvokeArg
+class CopySavedLocationArgs {
+  var path: String = ""
+  var uri: String = ""
 }
 
 @InvokeArg
@@ -318,7 +337,7 @@ class UriPlugin(private val host: Activity) : Plugin(host) {
         }
         val source = File(args.sourceDir)
         if (!source.isDirectory) throw java.io.IOException("导出暂存目录不存在")
-        val published = publishToDownloads(source, args.relativeDir)
+        val published = args.articleId?.let { publishHtmlBundle(source, it, null) } ?: publishToDownloads(source, args.relativeDir)
         invoke.resolve(published)
       } catch (error: Exception) {
         invoke.reject(error.message ?: "保存到下载目录失败", error)
@@ -434,7 +453,7 @@ class UriPlugin(private val host: Activity) : Plugin(host) {
         val treeUri = Uri.parse(args.treeUri)
         val source = File(args.sourceDir)
         if (!source.isDirectory) throw java.io.IOException("导出暂存目录不存在")
-        val published = publishToTree(treeUri, source)
+        val published = args.articleId?.let { publishHtmlBundle(source, it, treeUri) } ?: publishToTree(treeUri, source)
         invoke.resolve(published)
       } catch (error: Exception) {
         invoke.reject(error.message ?: "保存到所选目录失败", error)
@@ -581,6 +600,167 @@ class UriPlugin(private val host: Activity) : Plugin(host) {
       }
     }
     return null
+  }
+
+  // HTML is a bundle: preserve relative image names and persist an exact native manifest.
+  // The existing Markdown publisher keeps its behaviour. No public-directory enumeration for ZIP.
+  private fun publishHtmlBundle(source: File, articleId: String, treeUri: Uri?): JSObject {
+    val stageRoot = File(host.filesDir, "exports-staging").canonicalFile
+    val canonical = source.canonicalFile
+    require(canonical.path.startsWith(stageRoot.path + File.separator)) { "导出暂存目录无效" }
+    val children = source.listFiles() ?: throw java.io.IOException("没有可保存的文件")
+    val html = children.singleOrNull { it.isFile && it.extension.equals("html", true) }
+      ?: throw java.io.IOException("没有唯一 HTML 主文件")
+    val imageDir = children.singleOrNull { it.name == "img" && it.isDirectory }
+    require(children.all { it == html || it == imageDir }) { "文章包中存在未知文件" }
+    val files = listOf(html) + imageDir?.listFiles().orEmpty().sortedBy { it.name }
+    require(files.size <= ArticleBundleArchive.MAX_FILES && files.sumOf { it.length() } in 1..ArticleBundleArchive.MAX_BYTES) { "文章包超过文件数量或 200 MB 上限" }
+    val expected = files.mapIndexed { index, file ->
+      val expectedParent = if (index == 0) canonical else File(canonical, "img")
+      require(file.isFile && file.canonicalFile.parentFile == expectedParent && file.canonicalFile.name == file.name) { "文章包文件路径无效" }
+      require(file.name == safeName(file.name)) { "文章包文件名需要重新保存" }
+      val name = file.relativeTo(source).invariantSeparatorsPath
+      val (bytes, sha) = ArticleBundleArchive.digest(file.inputStream())
+      SavedArticleEntry(name, "content://pending/$index", bytes, sha)
+    }
+    ArticleBundleArchive.validate(expected)
+    val suffix = UUID.randomUUID().toString().take(8)
+    val wrapperName = "${safeName(source.name).take(140)}-$suffix"
+    val resolver = host.contentResolver
+    val receipts = ArticleExportReceipts(host)
+    val createdUris = mutableListOf<Uri>()
+    val entries = mutableListOf<SavedArticleEntry>()
+    var displayDir = "${Environment.DIRECTORY_DOWNLOADS}/Virgo/$wrapperName"
+    var parent: Uri? = null
+    var imageParent: Uri? = null
+    try {
+      if (treeUri != null) {
+        require(treeUri.scheme == "content") { "所选保存目录已失效" }
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val wrapper = DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId), DocumentsContract.Document.MIME_TYPE_DIR, wrapperName)
+          ?: throw java.io.IOException("无法创建文章包目录")
+        parent = wrapper
+        val actualName = documentName(treeUri, DocumentsContract.getDocumentId(wrapper))
+        require(actualName.isNotBlank() && actualName == safeName(actualName)) { "所选目录名无效" }
+        displayDir = "${documentName(treeUri, rootId)}/$actualName"
+        if (files.size > 1) {
+          imageParent = DocumentsContract.createDocument(resolver, wrapper, DocumentsContract.Document.MIME_TYPE_DIR, "img")
+            ?: throw java.io.IOException("无法创建图片目录")
+          require(documentName(treeUri, DocumentsContract.getDocumentId(imageParent!!)) == "img") { "图片目录名称已变化，请重新保存" }
+        }
+      }
+      files.forEachIndexed { index, file ->
+        val item = expected[index]
+        val uri = if (treeUri == null) {
+          val folder = if (index == 0) displayDir else "$displayDir/img"
+          insertDownload(folder, file.name, mimeOf(file), file)
+        } else {
+          val target = if (index == 0) parent!! else imageParent!!
+          val created = DocumentsContract.createDocument(resolver, target, mimeOf(file), file.name)
+            ?: throw java.io.IOException("无法写入所选目录")
+          createdUris.add(created)
+          resolver.openOutputStream(created)?.use { output -> file.inputStream().use { input -> input.copyTo(output) } }
+            ?: throw java.io.IOException("无法写入所选目录")
+          created
+        }
+        if (treeUri == null) createdUris.add(uri)
+        require(displayName(uri) == file.name) { "保存文件名称已变化，请重新保存" }
+        if (treeUri == null) {
+          val expectedFolder = if (index == 0) displayDir else "$displayDir/img"
+          val actualFolder = resolver.query(uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.trimEnd('/') else null
+          }
+          require(actualFolder == expectedFolder) { "保存位置已变化，请重新保存" }
+        }
+        entries.add(item.copy(uri = uri.toString()))
+      }
+      val main = entries.first()
+      val path = "$displayDir/${main.name}"
+      val receipt = receipts.save(articleId, path, entries)
+      return JSObject().apply { put("path", path); put("dir", displayDir); put("uri", main.uri); put("files", entries.size); put("receipt_id", receipt) }
+    } catch (error: Exception) {
+      // Only the newly created exact documents are ours; do not delete directories or other files.
+      createdUris.asReversed().forEach { uri ->
+        runCatching { if (treeUri == null) resolver.delete(uri, null, null) else DocumentsContract.deleteDocument(resolver, uri) }
+      }
+      throw error
+    }
+  }
+
+  // Copy a saved relative display location plus the existing content URI, never an invented absolute path.
+  @Command
+  fun copySavedLocation(invoke: Invoke) {
+    val args = invoke.parseArgs(CopySavedLocationArgs::class.java)
+    host.runOnUiThread {
+      try {
+        require(args.path.isNotBlank() && args.path.length <= 4096 && !args.path.startsWith('/') && args.path.none { it.isISOControl() }) { "保存位置记录无效" }
+        val uri = Uri.parse(args.uri)
+        require(uri.scheme == "content" && !uri.authority.isNullOrBlank() && args.uri.length <= 4096) { "保存位置记录无效" }
+        val clipboard = host.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Virgo 保存位置", "${args.path}\n${args.uri}"))
+        invoke.resolve()
+      } catch (error: Exception) { invoke.reject(error.message ?: "无法复制保存位置") }
+    }
+  }
+
+  private val shareLock = Any()
+  private val archiveDir get() = File(host.cacheDir, "article-archives")
+  // Only our generated cache names are aged out; app startup also prunes stale archives.
+  init { runCatching { pruneShareArchives(archiveDir) } }
+  private fun pruneShareArchives(dir: File) {
+    val now = System.currentTimeMillis()
+    // Do not remove a recently shared URI while the receiving application may still be reading.
+    dir.listFiles().orEmpty().filter { it.isFile && it.name.matches(Regex("virgo-article-[A-Za-z0-9-]+\\.zip")) && now - it.lastModified() > 24L * 60 * 60 * 1000 }.forEach { it.delete() }
+  }
+  private fun cleanShareArchives(): File {
+    val dir = archiveDir
+    if (!dir.isDirectory && !dir.mkdirs()) throw java.io.IOException("无法创建文章包缓存")
+    pruneShareArchives(dir)
+    require(dir.listFiles().orEmpty().count { it.isFile && it.name.startsWith("virgo-article-") } < 8) { "文章包缓存已满，请稍后重试" }
+    return dir
+  }
+
+  @Command
+  fun shareSavedArticle(invoke: Invoke) {
+    val args = invoke.parseArgs(ShareSavedArticleArgs::class.java)
+    Thread {
+      var archive: File? = null
+      try {
+        val receipts = ArticleExportReceipts(host)
+        val receipt = receipts.load(args.articleId, args.receiptId)
+        val output = synchronized(shareLock) {
+          val dir = cleanShareArchives()
+          val file = File.createTempFile("virgo-article-", ".zip", dir)
+          archive = file
+          ArticleBundleArchive.writeFile(receipt.entries, file) { entry ->
+            // Exact receipt-owned URI only. Missing, moved, modified or revoked files fail closed.
+            try {
+              require(displayName(Uri.parse(entry.uri)) == entry.name.substringAfterLast('/'))
+              receipts.read(entry) ?: throw java.io.IOException("文件不可读取")
+            } catch (error: Exception) {
+              // Document providers may emit absolute paths and lengthy platform internals.
+              // Preserve the actionable failure, not their raw path/exception text in the UI.
+              throw java.io.IOException("保存文件已移动、删除或无访问权限，请重新保存 HTML", error)
+            }
+          }
+          file
+        }
+        val archiveName = safeName(receipt.entries.first { !it.name.contains('/') }.name.substringBeforeLast('.')).take(150) + ".zip"
+        val uri = FileProvider.getUriForFile(host, "${host.packageName}.fileprovider", output, archiveName)
+        host.runOnUiThread {
+          try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+              type = "application/zip"
+              putExtra(Intent.EXTRA_STREAM, uri)
+              clipData = ClipData.newUri(host.contentResolver, "Virgo 完整文章包", uri)
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            host.startActivity(Intent.createChooser(intent, "分享完整文章包").apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) })
+            invoke.resolve()
+          } catch (error: Exception) { output.delete(); invoke.reject("无法打开系统分享，请重试") }
+        }
+      } catch (error: Exception) { archive?.delete(); invoke.reject(error.message ?: "无法生成完整文章包，请重新保存 HTML") }
+    }.start()
   }
 
   // ---------------------------------------------------------------------------

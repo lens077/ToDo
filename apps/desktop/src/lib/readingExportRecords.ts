@@ -20,6 +20,8 @@ export interface ReadingExportRecord {
   dir: string;
   /** Android：主文件的 content:// 地址，用来交给系统查看器打开。 */
   uri?: string;
+  /** Native-only manifest identifier for a successfully published HTML bundle. */
+  receiptId?: string;
   /** 上次导出的格式，「重新下载」按原格式重存。 */
   format: ReadingExportFormat;
   /** 保存进 `img/` 的图片数，卡片上用作「图片 N 张」的依据。 */

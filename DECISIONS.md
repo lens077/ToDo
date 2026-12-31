@@ -353,3 +353,7 @@
 - **frontmatter**:`save --frontmatter key=value` 走 M3 的「只替换值区间」;`--content` 与 `--frontmatter` 二选一。
 - **不做**:`todo serve` 的 HTTP 写入口、多端同步、移动端编辑;这些需要各自的鉴权/冲突模型,继续按 spec「另立需求」。
 - **回开条件**:若要让 agent 通过 HTTP 编辑知识文档,先定义本地鉴权(loopback token)与审计,再复用同一 `knowledge_save` 管线;同步需先解决知识域与阅读库的边界(ADR-0003 不变)。
+
+## 2026-12-30 Android 文章导出后交接（用户确认）
+
+复制保存位置使用 Android 实际相对展示路径与 content:// URI；分享完整文章包只在用户点击后调用系统 chooser，将当次已保存 HTML 与图片原字节打成 ZIP。实现复用现有 Android MediaStore/SAF、原生 FileProvider 与最近导出记录，按文章与 native receipt 限定读取范围。旧记录缺少完整清单应引导重新保存 HTML，禁止扫描其他下载目录或假装可复制 PC 绝对路径。无自动外发、额外存储权限或 PC 行为更改。真实手机与发布仍待用户验收。
