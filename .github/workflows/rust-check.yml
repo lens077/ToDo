@@ -1,24 +1,67 @@
 name: rust-check
 
-# Rust 质量门禁的远程复检：本地 pre-push hook 可被绕过，CI 必须独立
-# 重新执行同样的强制规则（fmt/clippy/test + Project Contract 校验）。
+# Keep one stable always-present check. PRs use affected-package verification;
+# main and manual dispatch retain the previous full Rust quality gate.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine and verify check scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 scripts/pr-ci-scope.test.py
+          if [ "$EVENT" = pull_request ]; then
+            test -n "$PR_BASE"
+            git merge-base --is-ancestor "$PR_BASE" HEAD
+            python3 scripts/pr-ci-scope.py --base "$PR_BASE" > "$RUNNER_TEMP/pr-scope"
+            python3 scripts/pr-ci-scope.py --validate-output "$RUNNER_TEMP/pr-scope"
+          else
+            python3 scripts/pr-ci-scope.py --full-rust > "$RUNNER_TEMP/pr-scope"
+            python3 scripts/pr-ci-scope.py --full-rust --validate-output "$RUNNER_TEMP/pr-scope"
+          fi
+          cat "$RUNNER_TEMP/pr-scope" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Selected verification scope"
+            echo "Contract and diff hygiene: always."
+            echo '~~~'
+            cat "$RUNNER_TEMP/pr-scope"
+            echo '~~~'
+            echo "Platform signing/packaging, real-service and native-device acceptance are separate; not validated here."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: PR diff hygiene
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: git diff --check "$PR_BASE" HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.98.1"
       - uses: Swatinem/rust-cache@v2
-      # workspace 含 Tauri 2 桌面端，Linux CI 需 GTK/WebKit 系统库才能编译
-      # apt 偶发 DNS 解析失败且会长时间挂起，加重试并限时
       - name: Install Tauri Linux dependencies
+        if: steps.scope.outputs.native == 'true'
         run: |
           for i in 1 2 3; do
             timeout 300 sudo apt-get update && \
@@ -29,11 +72,99 @@ jobs:
             echo "apt attempt $i failed, retrying..."; sleep 15
           done
           test -f /usr/lib/x86_64-linux-gnu/pkgconfig/glib-2.0.pc
-      - name: fmt
+      - name: Rust format
+        if: steps.scope.outputs.rust == 'true'
         run: cargo fmt --all -- --check
-      - name: clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: test
-        run: cargo test --workspace --locked
-      - name: contract check
+      - name: Rust clippy and tests
+        if: steps.scope.outputs.rust == 'true'
+        env:
+          RUST_ARGS: ${{ steps.scope.outputs.rust_args }}
+        run: |
+          read -r -a packages <<< "$RUST_ARGS"
+          test "${#packages[@]}" -gt 0
+          cargo clippy "${packages[@]}" --all-targets --locked -- -D warnings
+          cargo test "${packages[@]}" --locked
+      - name: Contract check (all changes)
         run: cargo run --quiet --locked -p todo-cli -- contract check --root .
+      - uses: pnpm/action-setup@v6.1.0
+        if: steps.scope.outputs.pnpm == 'true'
+      - uses: actions/setup-node@v7.1.0
+        if: steps.scope.outputs.node == 'true'
+        with:
+          node-version-file: .node-version
+      - name: Install locked web dependencies
+        if: steps.scope.outputs.pnpm == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Desktop web type, identity, links and static build
+        if: steps.scope.outputs.desktop == 'true'
+        run: |
+          pnpm --filter @todo/desktop build
+          pnpm --filter @todo/desktop test:identity
+          pnpm --filter @todo/desktop test:links
+      - name: Sync web type and static build
+        if: steps.scope.outputs.sync_web == 'true'
+        run: pnpm --filter @sumery/sync-web build
+      - name: Static website build (no deploy)
+        if: steps.scope.outputs.site == 'true'
+        run: node web/build.mjs
+      - name: Firefox unit tests
+        if: steps.scope.outputs.firefox == 'true'
+        working-directory: integrations/dsh-todo-browser-firefox
+        run: node --test
+      - name: Sponsor API source/test syntax only
+        if: steps.scope.outputs.sponsor == 'true' || steps.scope.outputs.sponsor_syntax == 'true'
+        run: python3 scripts/pr-ci-static.py sponsor
+      - name: DSH bridge source/test syntax only
+        if: steps.scope.outputs.bridge == 'true'
+        run: npm exec --yes --package=esbuild@0.28.2 -- python3 scripts/pr-ci-static.py bridge
+      - name: Deployment/Android static validation only
+        if: steps.scope.outputs.deploy_review == 'true'
+        run: |
+          helm version --short
+          python3 scripts/pr-ci-static.py deploy
+      - uses: actions/setup-go@v5
+        if: steps.scope.outputs.auth == 'true' || steps.scope.outputs.imgproxy == 'true'
+        with:
+          go-version-file: deploy/virgo-auth/go.mod
+          cache-dependency-path: deploy/virgo-auth/go.sum
+      - name: Auth Go tests (no external DB)
+        if: steps.scope.outputs.auth == 'true'
+        working-directory: deploy/virgo-auth
+        run: env -u VIRGO_TEST_PG_DSN go test ./...
+      - name: Image proxy credential-free tests
+        if: steps.scope.outputs.imgproxy == 'true'
+        working-directory: deploy/imgproxy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/imgproxy-venv"
+          "$RUNNER_TEMP/imgproxy-venv/bin/pip" install cryptography
+          VECTOR_FILE="$RUNNER_TEMP/pr-token-vectors"
+          export VECTOR_FILE
+          go run tests/gen_vectors.go > "$VECTOR_FILE"
+          test -s "$VECTOR_FILE"
+          "$RUNNER_TEMP/imgproxy-venv/bin/python" -m unittest discover -s tests
+      - name: Record separate validation requirements (not run)
+        if: ${{ !cancelled() && (steps.scope.outputs.bridge == 'true' || steps.scope.outputs.sponsor == 'true' || steps.scope.outputs.sponsor_syntax == 'true' || steps.scope.outputs.deploy_review == 'true') }}
+        env:
+          BRIDGE: ${{ steps.scope.outputs.bridge }}
+          SPONSOR: ${{ steps.scope.outputs.sponsor }}
+          SHARED_LOCK: ${{ steps.scope.outputs.sponsor_syntax }}
+          DEPLOY: ${{ steps.scope.outputs.deploy_review }}
+        run: |
+          {
+            echo "## Manual/release review — NOT RUN by this PR check"
+            if [ "$BRIDGE" = true ]; then
+              echo "- DSH bridge type resolution, build and full tests require its linked local DSH dependencies; execute its existing check before integration release."
+            fi
+            if [ "$SPONSOR" = true ] || [ "$SHARED_LOCK" = true ]; then
+              echo "- Sponsor credential-backed signature/notification and integration tests not run; review affected dependencies and run applicable authorized sandbox checks before release. Syntax is not a payment/authentication proof."
+            fi
+            if [ "$DEPLOY" = true ]; then
+              echo "- Helm lint/render, XML/JSON and shell syntax are static only. Native Android/device/signing checks and cluster/server-side verification remain separate release-environment duties; no deployment or packaging was performed."
+            fi
+            echo "A passing PR check establishes only the selected portable verification. This section is not a release approval."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Fail closed on unclassified paths
+        if: ${{ !cancelled() && steps.scope.outputs.unknown == 'true' }}
+        run: |
+          echo "::error::Unclassified path: review affected verification and add a classification rule."
+          exit 1
