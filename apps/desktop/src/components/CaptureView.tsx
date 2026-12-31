@@ -2,9 +2,13 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import type { Capture, DesktopColumn, DesktopSnapshot, TriageResult } from '../lib/desktop';
 import type { PartialTriageState } from '../hooks/useDesktop';
-import { formatCaptureTime, shortId } from '../lib/format';
+import { formatCaptureTime } from '../lib/format';
 import { Icon } from './Icon';
 import { SubViewHeader } from './SubViewHeader';
+import { NoteWorkspace, clearNoteInk, flushNoteInk, flushNoteText } from './NoteWorkspace';
+import { reading } from '../lib/reading';
+import { noteDraftFor, discardNoteDraft } from '../lib/noteDraft';
+import './NoteList.css';
 
 interface CaptureViewProps {
   triageUnavailable?: boolean;
@@ -14,21 +18,12 @@ interface CaptureViewProps {
   busyKeys: Set<string>;
   partialTriages: Record<string, PartialTriageState>;
   readOnly: boolean;
-  onAppend: (text: string) => Promise<boolean>;
+  onAppend: (text: string) => Promise<Capture | null>;
+  onPersist: (id: string, text: string, expected: string,rich?:import('../lib/noteDraft').RichRevision) => Promise<boolean>;
   onDelete: (id: string) => Promise<boolean>;
   onTriage: (id: string, column: string) => Promise<TriageResult | null>;
-  /** 返回收件箱：随记分拣是收件箱的二级路径，没有侧栏入口。 */
+  /** 仍可从收件箱进入同一随记数据源。 */
   onBack?: () => void;
-}
-
-interface CaptureItemProps {
-  capture: Capture;
-  columns: DesktopColumn[];
-  busy: boolean;
-  readOnly: boolean;
-  partial?: PartialTriageState;
-  onDelete: (id: string) => Promise<boolean>;
-  onTriage: (id: string, column: string) => Promise<TriageResult | null>;
 }
 
 interface TriageColumnPickerProps {
@@ -190,68 +185,24 @@ function TriageColumnPicker({ value, columns, disabled, onChange }: TriageColumn
   );
 }
 
-function CaptureItem({ capture, columns, busy, readOnly, partial, onDelete, onTriage }: CaptureItemProps) {
-  const [column, setColumn] = React.useState(columns.find((item) => !item.done)?.id ?? columns[0]?.id ?? '');
+function noteTitle(text: string): string {
+  return text.split('\n').find(line => line.trim())?.trim().replace(/^#+\s*/, '').slice(0, 90) || '未命名随记';
+}
 
-  React.useEffect(() => {
-    if (!columns.some((item) => item.id === column)) {
-      setColumn(columns.find((item) => !item.done)?.id ?? columns[0]?.id ?? '');
-    }
-  }, [column, columns]);
-
-  return (
-    <article className={`capture-item${partial ? ' capture-item--partial' : ''}${busy ? ' is-busy' : ''}`}>
-      <header className="capture-item__meta">
-        <span>{formatCaptureTime(capture.created_at)}</span>
-        <code>{capture.id}</code>
-      </header>
-      <p className="capture-item__text">{capture.text}</p>
-
-      {partial ? (
-        <div className="partial-success" role="status">
-          <Icon name="alert" />
-          <div>
-            <strong>任务已创建，随记仍保留</strong>
-            <p>
-              Project Task <code>{shortId(partial.taskId)}</code> 已经写入。请只删除这条 Capture，不要再次分拣。
-            </p>
-            <small>{partial.message}</small>
-          </div>
-        </div>
-      ) : (
-        <div className="capture-item__triage">
-          <TriageColumnPicker
-            value={column}
-            columns={columns}
-            disabled={readOnly || !columns.length || busy}
-            onChange={setColumn}
-          />
-          <button
-            className="text-action text-action--primary"
-            type="button"
-            disabled={readOnly || !column || busy}
-            onClick={() => void onTriage(capture.id, column)}
-          >
-            分拣为任务 <Icon name="arrow" />
-          </button>
-        </div>
-      )}
-
-      <button
-        className="icon-action capture-item__delete"
-        type="button"
-        disabled={readOnly || busy}
-        aria-label={`删除 Capture：${capture.text}`}
-        title="删除 Capture"
-        onClick={() => {
-          if (window.confirm('删除这条随记？删除后不可恢复。')) onDelete(capture.id);
-        }}
-      >
-        <Icon name="trash" />
-      </button>
-      {busy && <span className="capture-item__saving">处理中</span>}
-    </article>
-  );
+/** Compact titles are mnemonic, never ordinal (reordering does not rename them). */
+function noteAbbreviations(captures: Capture[]): Map<string, string> {
+  const entries = captures.map(capture => {
+    const characters = Array.from(noteTitle(capture.text)).filter(ch => /[\p{L}\p{N}]/u.test(ch));
+    const first = characters[0] ?? '记';
+    const short = /^[A-Za-z0-9]$/.test(first) ? characters.slice(0, 2).join('') : first;
+    return { id: capture.id, characters, short };
+  });
+  return new Map(entries.map(entry => {
+    const conflict = entries.some(other => other.id !== entry.id && other.short.toLowerCase() === entry.short.toLowerCase());
+    const distinct = conflict ? entry.characters.slice(1).find(ch =>
+      entries.every(other => other.id === entry.id || other.short !== entry.short || !other.characters.includes(ch))) : undefined;
+    return [entry.id, distinct ? entry.characters[0] + distinct : conflict ? entry.characters.slice(0, 2).join('') || entry.short : entry.short];
+  }));
 }
 
 export function CaptureView({
@@ -262,106 +213,145 @@ export function CaptureView({
   partialTriages,
   readOnly,
   onAppend,
+  onPersist,
   onDelete,
   onTriage,
   triageUnavailable = false,
   onBack,
 }: CaptureViewProps) {
   const [draft, setDraft] = React.useState('');
-  const submit = async () => {
-    if (readOnly || !draft.trim() || busyKeys.has('capture:new')) return;
-    const value = draft;
-    if (await onAppend(value)) setDraft('');
+  const [newError, setNewError] = React.useState('');
+  const [newCopyFallback, setNewCopyFallback] = React.useState(false);
+  const [newCopied, setNewCopied] = React.useState(false);
+  const [selected, setSelected] = React.useState<{id:string;text:string}|null>(null);
+  const [creating, setCreating] = React.useState(false);
+  const [initialMode, setInitialMode] = React.useState<'write'|'pen'>('write');
+  const [opening, setOpening] = React.useState(false);
+  const [openError, setOpenError] = React.useState('');
+  const [confirmTriage, setConfirmTriage] = React.useState(false);
+  const [column, setColumn] = React.useState('');
+  const [mobileDetail, setMobileDetail] = React.useState(false);
+  const [listCollapsed, setListCollapsed] = React.useState(() => {
+    try { return localStorage.getItem('virgo.noteListCollapsed') === 'true'; }
+    catch { return false; }
+  });
+  const [railMode, setRailMode] = React.useState<'notes'|'tools'>('tools');
+  const listRef = React.useRef<HTMLDivElement>(null);
+  const shortcuts = React.useMemo(() => noteAbbreviations(captures), [captures]);
+  const toggleList = () => {
+    const next = !listCollapsed;
+    setListCollapsed(next);
+    if (next) setRailMode('tools');
+    try { localStorage.setItem('virgo.noteListCollapsed', String(next)); }
+    catch { /* The current session still works if localStorage is unavailable. */ }
   };
-
-  return (
-    <section className="capture-view" aria-labelledby="capture-title">
-      <SubViewHeader
-        crumbs={[{ label: '收件箱', onClick: onBack }, { label: '随记分拣' }]}
-        onBack={onBack}
-        backLabel="返回收件箱"
-      />
-      <header className="view-heading view-heading--capture">
-        <div className="view-heading__title">
-          <h1 id="capture-title">随记，不急着承诺</h1>
-          <p className="view-heading__meta">
-            <span>{captures.length} 条 Capture</span>
-            <span aria-hidden="true">·</span>
-            <span>个人收件箱</span>
-          </p>
+  const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('button.capture-summary__open:not(:disabled)') ?? []);
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0 || buttons.length === 0) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 :
+      Math.max(0, Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+    buttons[next]?.focus();
+    buttons[next]?.scrollIntoView({ block: 'nearest' });
+  };
+  const columns = triageUnavailable ? [] : snapshot?.columns ?? [];
+  const sequence = React.useRef(0);
+  const appending = React.useRef(false);
+  const current = captures.find(c => c.id === selected?.id);
+  React.useEffect(()=>{if(!columns.some(c=>c.id===column))setColumn(columns.find(c=>!c.done)?.id??columns[0]?.id??'');},[columns,column]);
+  const flushCurrent = async () => !selected || (await flushNoteText(selected.id) && await flushNoteInk(selected.id));
+  const open = async (id:string) => {
+    if (id === selected?.id) {setMobileDetail(true);return;}
+    if (!(await flushCurrent())) return;
+    const request = ++sequence.current;setOpening(true);setOpenError('');
+    try {
+      const detail=await reading.get(id);
+      if(request !== sequence.current)return;
+      if(detail.kind!=='note')throw new Error('该条目不是随记');
+      setInitialMode('write');setSelected({id,text:detail.markdown??''});setCreating(false);setMobileDetail(true);
+    } catch {if(request === sequence.current)setOpenError('无法读取随记，请重试。');}
+    finally{if(request===sequence.current)setOpening(false);}
+  };
+  const startNew=async()=>{if(!(await flushCurrent()))return;++sequence.current;setSelected(null);setCreating(true);setMobileDetail(true);};
+  const back=async()=>{if(await flushCurrent()){if(creating&&draft.trim()&&!window.confirm('新随记尚未存入，返回列表保留当前草稿？'))return;setMobileDetail(false);}};
+  const submit = async () => {
+    if (readOnly || !draft.trim() || busyKeys.has('capture:new') || appending.current) return;
+    appending.current=true;
+    const value = draft;
+    setNewError('');
+    const created = await onAppend(value);
+    if (created) {setInitialMode('write');setSelected({id:created.id,text:value});setDraft(current=>current===value?'':current);setCreating(false);setMobileDetail(true);}
+    else setNewError('未能确认随记已存入，请先检查列表；原稿仍保留。');
+    appending.current=false;
+  };
+  const createHandwriting = async () => {
+    if (readOnly || appending.current || !(await flushCurrent())) return;
+    appending.current=true;setNewError('');
+    try {
+      const title='# 手写随记';const created=await onAppend(title);
+      if(!created){setNewError('未能创建手写随记，请重试。');return;}
+      setInitialMode('pen');setSelected({id:created.id,text:title});setCreating(false);setMobileDetail(true);
+    }finally{appending.current=false;}
+  };
+  const deleteSelected = async () => {
+    if(!selected||!(await flushCurrent()))return;
+    if(!window.confirm('删除这条随记？删除后不可恢复。'))return;
+    if(await onDelete(selected.id)){discardNoteDraft(selected.id);clearNoteInk(selected.id);setSelected(null);setMobileDetail(false);}
+  };
+  const doTriage=async()=>{
+    if(!selected||!column||!(await flushCurrent()))return;
+    const result=await onTriage(selected.id,column);
+    if(result){setConfirmTriage(false);if(result.status==='completed'){setSelected(null);setMobileDetail(false);}}
+  };
+  return <section className="capture-view capture-writing" aria-labelledby="capture-title" data-detail={mobileDetail} data-selected={Boolean(selected)} data-list-collapsed={listCollapsed} data-rail-mode={railMode}>
+    <SubViewHeader crumbs={[{label:'收件箱',onClick:()=>void(async()=>{if(await flushCurrent())onBack?.();})()},{label:'随记'}]} onBack={()=>void(async()=>{if(await flushCurrent())onBack?.();})()} backLabel="返回收件箱"/>
+    <header className="view-heading view-heading--capture"><div className="view-heading__title"><h1 id="capture-title">随记</h1><p className="view-heading__meta">{captures.length} 条随记 · 个人收件箱</p></div></header>
+    <div className="capture-writing__grid">
+      <aside className="capture-writing__list" aria-label="个人随记">
+        <div className="capture-writing__listhead">
+          <div className="capture-writing__listbar">
+            <h2>随记 <small>{captures.length}</small></h2>
+            <button type="button" className="capture-writing__listnew text-action" aria-label="新建随记" title="新建随记" onClick={()=>void startNew()} disabled={readOnly||opening}><Icon name="plus"/></button>
+            <button type="button" className="capture-writing__collapse text-action" aria-label={listCollapsed?'展开索引':'折叠索引'} title={listCollapsed?'展开索引':'折叠索引'} aria-expanded={!listCollapsed} onClick={toggleList}><Icon name={listCollapsed?'panel-right-collapsed':'panel-right'}/></button>
+          </div>
+          <button type="button" className="capture-writing__newink text-action" onClick={()=>void createHandwriting()} disabled={readOnly||opening||busyKeys.has('capture:new')}>新建手写</button>
         </div>
-        <p className="view-heading__note">Capture 是个人原始文本；分拣后才成为当前项目的工作。</p>
-      </header>
-
-      {triageUnavailable && <p className="source-unavailable">分拣依赖单个可写来源，请先在「任务来源」选择已管理文件。个人随记仍可记录。</p>}
-      <form
-        className="inline-capture"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <span className="inline-capture__mark">+</span>
-        <label htmlFor="inline-capture-text">记下一件还没想清楚的事</label>
-        <textarea
-          id="inline-capture-text"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              void submit();
-            }
-          }}
-          placeholder={readOnly ? '只读模式下不能新增随记' : '先记原话，稍后再分拣……'}
-          disabled={readOnly}
-          rows={2}
-        />
-        <div className="inline-capture__footer">
-          <span>
-            <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd>
-          </span>
-          <button className="solid-action" type="submit" disabled={readOnly || !draft.trim() || busyKeys.has('capture:new')}>
-            {readOnly ? '只读' : busyKeys.has('capture:new') ? '保存中' : '存入随记'}
+        <button type="button" className="capture-writing__rail-switch text-action" aria-label={railMode==='tools'?'切换到随记索引':'切换到编辑工具'} title={railMode==='tools'?'切换到随记索引':'切换到编辑工具'} onClick={()=>setRailMode(mode=>mode==='tools'?'notes':'tools')}><Icon name={railMode==='tools'?'capture':'settings'}/></button>
+        <div className="capture-writing__format-dock" data-note-format-dock/>
+        {capturesLoading?<p role="status">正在读取随记…</p>:captures.length? <div className="capture-list" ref={listRef} onKeyDown={onListKeyDown}>{captures.map(c=><article key={c.id} className={`capture-item capture-summary${selected?.id===c.id?' is-selected':''}`}>
+          <button type="button" className="capture-summary__open" aria-pressed={selected?.id===c.id} aria-label={noteTitle(c.text)} title={noteTitle(c.text)+' · '+formatCaptureTime(c.created_at)} onClick={()=>void open(c.id)} disabled={opening}>
+            <span className="capture-summary__shortcut" aria-hidden="true">{shortcuts.get(c.id)}</span>
+            <strong>{noteTitle(c.text)}</strong><span className="capture-summary__excerpt">{c.text.slice(0,160)}</span><time>{formatCaptureTime(c.created_at)}</time>
           </button>
-        </div>
-      </form>
+        </article>)}</div>:<p>暂无随记。可以直接记录个人想法。</p>}
+        <p className="note-hint">摘要列表不会展开长文。分拣后原话仍留存在收件箱。</p>
+      </aside>
+      <main className="capture-writing__detail">
+        <button type="button" className="text-action capture-writing__back" onClick={()=>void back()}>‹ 随记列表</button>
+        {openError&&<p role="alert" className="note-error">{openError}</p>}
+        {opening?<p role="status">正在打开随记…</p>:creating||!selected?<form className="inline-capture note-new" onSubmit={event=>{event.preventDefault();void submit();}}>
+          <label htmlFor="inline-capture-text">记下一件还没想清楚的事</label>
+          <textarea id="inline-capture-text" className="note-writing" value={draft} onChange={event=>setDraft(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)&&!event.nativeEvent.isComposing){event.preventDefault();void submit();}}} placeholder={readOnly?'只读模式下不能新增随记':'直接输入或长按粘贴长文，保留 Markdown 和换行…'} disabled={readOnly} rows={12}/>
+          {newError&&<p role="alert" className="note-error">{newError}</p>}
+          {newCopied&&<p role="status">已复制全文</p>}
+          {newCopyFallback&&<textarea aria-label="新随记全文复制备选文本" readOnly value={draft}/>}
+          <div className="inline-capture__footer"><span>个人记录无需项目。存入后可自动保存编辑。</span><button type="button" className="text-action" onClick={()=>void(async()=>{try{await navigator.clipboard.writeText(draft);setNewCopied(true);}catch{setNewCopyFallback(true);}})()}>全文复制</button><button className="solid-action" type="submit" disabled={readOnly||!draft.trim()||busyKeys.has('capture:new')}>{busyKeys.has('capture:new')?'保存中':'存入随记'}</button></div>
+        </form>:<NoteWorkspace key={selected.id} id={selected.id} initialMode={initialMode} initial={selected.text} persist={onPersist} readOnly={readOnly} onDelete={deleteSelected} triage={<div className="note-triage">
+          {partialTriages[selected.id]?<div className="partial-success" role="status"><strong>任务已创建，随记仍保留</strong><p>请勿重复分拣。{partialTriages[selected.id].message}</p></div>:<><p>只有明确确认才创建项目任务，原随记留档。</p>{triageUnavailable||!snapshot?<p className="note-hint">分拣前请选择可写任务来源。个人随记仍可编辑。</p>:<>
+            <TriageColumnPicker value={column} columns={columns} disabled={readOnly||!columns.length||busyKeys.has(`capture:${selected.id}`)} onChange={setColumn}/>
+            <button className="text-action text-action--primary" type="button" disabled={readOnly||!column||!current||busyKeys.has(`capture:${selected.id}`)} onClick={()=>void(async()=>{if(await flushCurrent())setConfirmTriage(true);})()}>分拣全文为任务</button>
+          </>}</>}
+        </div>}/>}
+      </main>
+    </div>
+    {confirmTriage&&selected&&<TriageConfirm text={noteDraftFor(selected.id,selected.text,(t,expected,rich)=>onPersist(selected.id,t,expected,rich)).snapshot().text} target={columns.find(c=>c.id===column)?.name??column} busy={busyKeys.has(`capture:${selected.id}`)} onCancel={()=>setConfirmTriage(false)} onConfirm={()=>void doTriage()}/>}
+  </section>;
+}
 
-      <div className="capture-ledger">
-        <div className="capture-ledger__rule">
-          <span>CAPTURE LEDGER</span>
-          <span>{snapshot ? `TRIAGE → ${snapshot.columns.length} COLUMNS` : 'TRIAGE PAUSED / NO PROJECT'}</span>
-        </div>
-        {capturesLoading ? (
-          <div className="capture-loading" aria-label="正在读取随记">
-            <span />
-            <span />
-            <span />
-          </div>
-        ) : captures.length ? (
-          <div className="capture-list">
-            {captures.map((capture, index) => (
-              <div className="capture-item-wrap" style={{ '--capture-index': index } as React.CSSProperties} key={capture.id}>
-                <CaptureItem
-                  capture={capture}
-                  columns={triageUnavailable ? [] : snapshot?.columns ?? []}
-                  busy={busyKeys.has(`capture:${capture.id}`)}
-                  readOnly={readOnly}
-                  partial={partialTriages[capture.id]}
-                  onDelete={onDelete}
-                  onTriage={onTriage}
-                />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="capture-empty">
-            <span className="capture-empty__circle"><Icon name="check" /></span>
-            <h2>随记已经清空</h2>
-            <p>没有等待分拣的 Capture。新的想法会从全局速记窗口汇入这里。</p>
-          </div>
-        )}
-      </div>
-    </section>
-  );
+function TriageConfirm({text,target,busy,onCancel,onConfirm}:{text:string;target:string;busy:boolean;onCancel:()=>void;onConfirm:()=>void}){
+  const dialog=React.useRef<HTMLDialogElement>(null);
+  React.useEffect(()=>{dialog.current?.showModal();},[]);
+  return <dialog ref={dialog} className="note-triage-dialog" aria-label="确认分拣全文" onCancel={e=>{e.preventDefault();if(!busy)onCancel();}}><h2>确认分拣全文</h2><p>目标列：{target}。创建任务后原随记仍留档；不会自动重复分拣。</p><textarea aria-label="将写入的任务正文" readOnly value={text}/><div><button className="text-action" disabled={busy} onClick={onCancel}>取消</button><button className="solid-action" disabled={busy} onClick={onConfirm}>确认创建任务</button></div></dialog>;
 }

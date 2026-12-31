@@ -21,12 +21,11 @@ interface SidebarProps {
   onOpenSettings: () => void;
 }
 
-// 收件箱（原「阅读」）sits first：链接文章与随记同住的统一收件箱，是个人
-// 内容的入口。随记视图移出导航（A′ 定稿）：分拣面板从收件箱工具行进入，
-// 随记与文章在同一张列表里混排。
+// 收件箱与独立随记入口共用 ReadingStore；随记是同一实体的专注视图。
 export const navItems: Array<{ id: MainView; label: string; icon: IconName }> = [
   { id: 'overview', label: '总览', icon: 'target' },
   { id: 'reading', label: '收件箱', icon: 'inbox' },
+  { id: 'capture', label: '随记', icon: 'capture' },
   { id: 'workspaces', label: '工作空间', icon: 'board' },
   { id: 'goal', label: '目标', icon: 'target' },
   { id: 'quadrant', label: '象限', icon: 'grid' },

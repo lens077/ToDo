@@ -12,7 +12,8 @@
     "e2e:ui": "playwright test --ui",
     "icon": "node ../../scripts/generate-brand-icons.mjs",
     "test:identity": "node --test identity.test.mjs",
-    "test:links": "node --test src/lib/links.test.ts"
+    "test:links": "node --test src/lib/links.test.ts",
+    "test:note-drafts": "node --test src/lib/noteDraft.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.1",
@@ -22,7 +23,13 @@
     "@tauri-apps/plugin-dialog": "2.9.0",
     "@tauri-apps/plugin-global-shortcut": "2.4.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "@blocksuite/presets": "0.19.5",
+    "@blocksuite/blocks": "0.19.5",
+    "@blocksuite/store": "0.19.5",
+    "@blocksuite/block-std": "0.19.5",
+    "@toeverything/theme": "1.1.23",
+    "diff": "8.0.2"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0",

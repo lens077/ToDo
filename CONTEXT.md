@@ -42,6 +42,8 @@ _Avoid_: Daily task list, separate inbox
 
 ## Progress
 
+- 2026-12-31（随记 R06.6/R07.1 应用候选、未发版）：独立入口、BlockSuite 富文档、本机手写/图片混排、折叠快捷索引及四套编辑工具方案已落地并用合成内容验证。保留单一 ReadingStore与无损 CAS。真实平板验收、跨端媒体同步和后续高级工具未完成。证据见 docs/verification-log.md；M1 a2cmrf 待正式验收。
+
 进度只在这里做摘要；逐条任务见 `TODO.md`，逐阶段验证证据见 `docs/verification-log.md`。换机/交接入口见 `docs/handoff-2026-11-18.md`。
 
 - 2026-12-29：Android 分享首次打开阅读页正文空白修复（versionCode 1003）：正文随异步解析终态刷新、阻止过期请求覆盖与冷启动漏事件；37/37 阅读浏览器回归、原生 Android arm64 模拟器真实 ACTION_SEND/公开文章网络解析验证。另修复首次启动持久库误落 cache，正式签名候选在 AVD 冷/热分享、同签名覆盖重装及断网回读两篇正文均通过。微信真实设备验收仍是独立边界，详见 `docs/verification-log.md`。

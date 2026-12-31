@@ -36,5 +36,7 @@ getrandom.workspace = true
 keyring = { version = "3", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
+# Headless IPC dispatch tests; not enabled in release builds.
+tauri = { version = "2.13.0", features = ["test"] }
 ed25519-dalek = "2"
 tempfile.workspace = true

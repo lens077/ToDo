@@ -568,6 +568,8 @@ impl ReadingStore {
                 // 冲突裁决（LWW）。老库经 ALTER 补列，存量行默认为文章。
                 ("kind", "TEXT NOT NULL DEFAULT 'article'"),
                 ("updated_at", "INTEGER"),
+                ("note_ink", "TEXT NOT NULL DEFAULT '[]'"),
+                ("note_rich", "TEXT"),
             ],
         )?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
@@ -1863,8 +1865,7 @@ type: reading
         markdown: &str,
         title: Option<&str>,
     ) -> Result<ReadingArticleDetail> {
-        let markdown = markdown.trim();
-        if markdown.is_empty() {
+        if markdown.trim().is_empty() {
             return Err(Error::ReadingNote("随记内容为空".into()));
         }
         if markdown.len() > MAX_PAGE_BYTES {
@@ -1904,17 +1905,75 @@ type: reading
     /// 编辑随记：整篇重渲染并刷新 updated_at。只作用于 kind='note' 的行；
     /// 目标不存在与「是文章不是随记」分别报错，前端可以区分提示。
     pub fn note_update(&self, id: &str, markdown: &str) -> Result<ReadingArticleDetail> {
-        let markdown = markdown.trim();
-        if markdown.is_empty() {
+        self.note_update_if_current(id, markdown, None)
+    }
+
+    /// Optional compare-and-set protects an active editor against concurrent sync / another view.
+    /// The old unconditional method is retained for callers without an expected value.
+    pub fn note_update_if_current(
+        &self,
+        id: &str,
+        markdown: &str,
+        expected: Option<&str>,
+    ) -> Result<ReadingArticleDetail> {
+        self.note_update_rich(id, markdown, expected, None, None)
+    }
+
+    /// Atomically compare both representations and update one note. Legacy writers
+    /// cannot silently replace a note with a native rich revision.
+    pub fn note_rich(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT note_rich FROM articles WHERE id=?1 AND kind='note'",
+            params![id],
+            |row| row.get(0),
+        )
+        .map_err(Error::from)
+    }
+
+    pub fn note_update_rich(
+        &self,
+        id: &str,
+        markdown: &str,
+        expected: Option<&str>,
+        rich: Option<&str>,
+        expected_rich: Option<&str>,
+    ) -> Result<ReadingArticleDetail> {
+        if let Some(raw) = rich {
+            validate_note_rich(raw, markdown)?;
+            let revision: serde_json::Value =
+                serde_json::from_str(raw).map_err(|_| Error::ReadingNote("随记结构无效".into()))?;
+            let previous = expected_rich
+                .map(serde_json::from_str::<serde_json::Value>)
+                .transpose()
+                .map_err(|_| Error::ReadingNote("旧随记结构无效".into()))?;
+            let original = previous
+                .as_ref()
+                .and_then(|p| p.get("original"))
+                .and_then(|o| o.as_str())
+                .or(expected);
+            if revision["original"].as_str() != original {
+                return Err(Error::ReadingNote("原始随记不一致".into()));
+            }
+        } else if expected_rich.is_some() {
+            return Err(Error::ReadingNote("不可删除随记结构".into()));
+        }
+        if rich.is_some() && expected.is_none() {
+            return Err(Error::ReadingNote("缺少随记版本".into()));
+        }
+        if markdown.trim().is_empty() {
             return Err(Error::ReadingNote("随记内容为空".into()));
+        }
+        if markdown.len() > MAX_PAGE_BYTES {
+            return Err(Error::ReadingNote("随记内容过大".into()));
         }
         let rendered = NoteRender::new(markdown);
         let connection = self.connect()?;
         let changed = connection
             .execute(
                 "UPDATE articles SET title = ?2, excerpt = ?3, content_html = ?4, markdown = ?5,
-                       word_count = ?6, reading_minutes = ?7, updated_at = ?8
-                 WHERE id = ?1 AND kind = 'note'",
+                       word_count = ?6, reading_minutes = ?7, updated_at = ?8, note_rich = ?10
+                 WHERE id = ?1 AND kind = 'note' AND (?9 IS NULL OR COALESCE(markdown, '') = ?9) AND note_rich IS ?11",
                 params![
                     id,
                     rendered.title,
@@ -1924,6 +1983,9 @@ type: reading
                     rendered.word_count,
                     rendered.reading_minutes,
                     now_ms(),
+                    expected,
+                    rich,
+                    expected_rich,
                 ],
             )
             .map_err(Error::from)?;
@@ -1937,11 +1999,46 @@ type: reading
                 .optional()
                 .map_err(Error::from)?;
             return match kind {
+                Some(kind) if kind == "note" => Err(Error::ReadingNote(
+                    "随记已被其他会话修改，请复制当前文字并重新打开。".into(),
+                )),
                 Some(_) => Err(Error::ReadingNote(format!("该条目不是随记: {id}"))),
                 None => Err(Error::ReadingArticleNotFound(id.to_string())),
             };
         }
         self.get(id)
+    }
+
+    /// Local ink belongs to the existing note row. It is deliberately not part of
+    /// article sync/export DTOs; text and remote refresh cannot overwrite it.
+    pub fn note_ink(&self, id: &str) -> Result<String> {
+        let connection = self.connect()?;
+        let ink: Option<String> = connection
+            .query_row(
+                "SELECT note_ink FROM articles WHERE id = ?1 AND kind = 'note'",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let ink = ink.ok_or_else(|| Error::ReadingNote("找不到随记".into()))?;
+        validate_note_ink(&ink)?;
+        Ok(ink)
+    }
+
+    pub fn note_ink_update(&self, id: &str, ink: &str, expected: &str) -> Result<()> {
+        validate_note_ink(ink)?;
+        validate_note_ink(expected)?;
+        let connection = self.connect()?;
+        let changed = connection.execute(
+            "UPDATE articles SET note_ink = ?2 WHERE id = ?1 AND kind = 'note' AND note_ink = ?3",
+            params![id, ink, expected],
+        )?;
+        if changed == 0 {
+            return Err(Error::ReadingNote(
+                "笔迹已被其他会话修改或随记不存在；未覆盖原版本。".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// 应用内「打开文件」与 Android 文件关联共用的导入入口。
@@ -1981,7 +2078,7 @@ type: reading
         if matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd") {
             return self.import_local_markdown(&name, &content);
         }
-        self.note_append_with_title(&content, Some(&name))
+        self.note_append_with_title(content.trim(), Some(&name))
     }
 
     /// 本地内容导入为文章。内容只在本机，伪 URL 只承担去重；v3 同步对
@@ -2225,6 +2322,367 @@ fn ensure_columns(connection: &Connection, table: &str, columns: &[(&str, &str)]
         if !existing.contains(*name) {
             connection.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {ddl};"))?;
         }
+    }
+    Ok(())
+}
+
+/// Local, bounded ink payload kept out of sync/export.
+const MAX_NOTE_INK_BYTES: usize = 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteInkStroke {
+    tool: String,
+    points: Vec<[f64; 2]>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteInkStrokeV2 {
+    tool: String,
+    width: f64,
+    points: Vec<[f64; 2]>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteInkV2 {
+    version: u8,
+    strokes: Vec<NoteInkStrokeV2>,
+}
+
+const MAX_NOTE_ASSET_BYTES: usize = 8 * 1024 * 1024;
+const MAX_NOTE_ASSET_TOTAL: usize = 40 * 1024 * 1024;
+const MAX_NOTE_ASSETS: usize = 64;
+
+// Strict standard base64; bounded before allocation; canonical padding bits.
+fn decode_note_base64(text: &str, max: usize) -> Option<Vec<u8>> {
+    if text.is_empty() || !text.len().is_multiple_of(4) || text.len() > max.div_ceil(3) * 4 {
+        return None;
+    }
+    fn sextet(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (chunks, _) = text.as_bytes().as_chunks::<4>();
+    let count = chunks.len();
+    for (i, c) in chunks.iter().enumerate() {
+        let a = sextet(c[0])?;
+        let b = sextet(c[1])?;
+        out.push(a << 2 | b >> 4);
+        match (c[2], c[3]) {
+            (b'=', b'=') if i + 1 == count && b & 15 == 0 => {}
+            (c, b'=') if i + 1 == count => {
+                let c = sextet(c)?;
+                if c & 3 != 0 {
+                    return None;
+                }
+                out.push(b << 4 | c >> 2);
+            }
+            (c, d) => {
+                let c = sextet(c)?;
+                let d = sextet(d)?;
+                out.push(b << 4 | c >> 2);
+                out.push(c << 6 | d);
+            }
+        }
+    }
+    (out.len() <= max).then_some(out)
+}
+
+fn valid_note_image_mime(mime: &str, data: &[u8]) -> bool {
+    match mime {
+        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(12..16) == Some(b"IHDR"),
+        "image/jpeg" => data.starts_with(b"\xff\xd8\xff"),
+        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"),
+        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        _ => false,
+    }
+}
+
+fn validate_note_asset(id: &str, asset: &serde_json::Value) -> Option<usize> {
+    use sha2::{Digest, Sha256};
+    if id.len() != 44
+        || !id.ends_with('=')
+        || !id.as_bytes()[..43]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let obj = asset.as_object()?;
+    if obj.len() != 2 {
+        return None;
+    }
+    let mime = obj.get("mime")?.as_str()?;
+    let data = decode_note_base64(obj.get("base64")?.as_str()?, MAX_NOTE_ASSET_BYTES)?;
+    let digest = decode_note_base64(&id.replace('-', "+").replace('_', "/"), 32)?;
+    if !valid_note_image_mime(mime, &data) || Sha256::digest(&data)[..] != digest[..] {
+        return None;
+    }
+    Some(data.len())
+}
+
+fn validate_rich_ink(strokes: &serde_json::Value) -> Option<usize> {
+    if strokes.as_array()?.iter().any(|stroke| {
+        stroke.as_object().is_none_or(|obj| {
+            obj.len() != 3
+                || !obj.contains_key("tool")
+                || !obj.contains_key("width")
+                || !obj.contains_key("points")
+        })
+    }) {
+        return None;
+    }
+    let strokes: Vec<NoteInkStrokeV2> = serde_json::from_value(strokes.clone()).ok()?;
+    let points = strokes.iter().map(|s| s.points.len()).sum::<usize>();
+    if strokes.len() > 500
+        || points > 20_000
+        || strokes.iter().any(|s| {
+            !matches!(s.tool.as_str(), "pen" | "highlight")
+                || !s.width.is_finite()
+                || !(1.0..=32.0).contains(&s.width)
+                || s.points.len() < 2
+                || s.points.len() > 1024
+                || s.points.iter().any(|p| {
+                    !p[0].is_finite()
+                        || !p[1].is_finite()
+                        || !(0.0..=800.0).contains(&p[0])
+                        || !(0.0..=4096.0).contains(&p[1])
+                })
+        })
+    {
+        return None;
+    }
+    Some(points)
+}
+
+// Native snapshot is local note data, never executable or independently writable.
+fn validate_note_rich(raw: &str, markdown: &str) -> Result<()> {
+    let invalid = || Error::ReadingNote("随记结构无效".into());
+    if raw.len() > 64 * 1024 * 1024 {
+        return Err(invalid());
+    }
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| invalid())?;
+    let obj = value.as_object().ok_or_else(invalid)?;
+    let version = obj.get("version").and_then(|v| v.as_u64());
+    if !matches!((version, obj.len()), (Some(1), 4) | (Some(2), 6))
+        || obj.get("markdown").and_then(|v| v.as_str()) != Some(markdown)
+        || obj
+            .get("original")
+            .and_then(|v| v.as_str())
+            .is_none_or(|o| o.len() > MAX_PAGE_BYTES)
+    {
+        return Err(invalid());
+    }
+    let media = if version == Some(2) {
+        let assets = obj
+            .get("assets")
+            .and_then(|v| v.as_object())
+            .ok_or_else(invalid)?;
+        let inks = obj
+            .get("inkBlocks")
+            .and_then(|v| v.as_object())
+            .ok_or_else(invalid)?;
+        if assets.len() > MAX_NOTE_ASSETS || inks.len() > MAX_NOTE_ASSETS {
+            return Err(invalid());
+        }
+        let mut asset_bytes = 0;
+        for (id, asset) in assets {
+            asset_bytes += validate_note_asset(id, asset).ok_or_else(invalid)?;
+            if asset_bytes > MAX_NOTE_ASSET_TOTAL {
+                return Err(invalid());
+            }
+        }
+        let mut ink_points = 0;
+        for strokes in inks.values() {
+            ink_points += validate_rich_ink(strokes).ok_or_else(invalid)?;
+            if ink_points > 100_000 {
+                return Err(invalid());
+            }
+        }
+        Some((assets, inks))
+    } else {
+        None
+    };
+    let mut image_ids = std::collections::HashSet::new();
+    let blocks = obj
+        .get("blocks")
+        .and_then(|v| v.as_array())
+        .ok_or_else(invalid)?;
+    let mut stack: Vec<(&serde_json::Value, usize)> = blocks.iter().map(|b| (b, 0)).collect();
+    let mut ids = std::collections::HashSet::new();
+    while let Some((block, depth)) = stack.pop() {
+        if ids.len() >= 100000 || depth > 64 {
+            return Err(invalid());
+        }
+        let b = block.as_object().ok_or_else(invalid)?;
+        let id = b.get("id").and_then(|v| v.as_str()).ok_or_else(invalid)?;
+        let flavour = b
+            .get("flavour")
+            .and_then(|v| v.as_str())
+            .ok_or_else(invalid)?;
+        let keys: &[&str] = match flavour {
+            "affine:paragraph" => &["type", "text", "collapsed"],
+            "affine:list" => &["type", "text", "checked", "collapsed", "order"],
+            "affine:code" => &["text", "language", "wrap", "caption"],
+            "affine:divider" => &[],
+            "affine:database" => &["views", "title", "cells", "columns"],
+            "affine:image" if version == Some(2) => &[
+                "caption",
+                "sourceId",
+                "width",
+                "height",
+                "index",
+                "xywh",
+                "lockedBySelf",
+                "rotate",
+                "size",
+            ],
+            _ => return Err(invalid()),
+        };
+        let props = b
+            .get("props")
+            .and_then(|v| v.as_object())
+            .ok_or_else(invalid)?;
+        if b.len() != 6
+            || b.get("type").and_then(|v| v.as_str()) != Some("block")
+            || id.is_empty()
+            || id.len() > 128
+            || !ids.insert(id)
+            || b.get("version").and_then(|v| v.as_u64())
+                != Some(if flavour == "affine:database" { 3 } else { 1 })
+            || props.keys().any(|k| !keys.contains(&k.as_str()))
+            || !validate_native_props(&b["props"], 0)
+        {
+            return Err(invalid());
+        }
+        if flavour == "affine:image" {
+            let (assets, _) = media.ok_or_else(invalid)?;
+            let source = props
+                .get("sourceId")
+                .and_then(|v| v.as_str())
+                .ok_or_else(invalid)?;
+            if !assets.contains_key(source)
+                || ["width", "height"].iter().any(|key| {
+                    props
+                        .get(*key)
+                        .and_then(|v| v.as_f64())
+                        .is_none_or(|n| !n.is_finite() || !(0.0..=10_000.0).contains(&n))
+                })
+                || props.get("caption").is_some_and(|v| !v.is_string())
+            {
+                return Err(invalid());
+            }
+            image_ids.insert(id);
+        }
+        if flavour == "affine:database" {
+            let views = props
+                .get("views")
+                .and_then(|v| v.as_array())
+                .ok_or_else(invalid)?;
+            let columns = props
+                .get("columns")
+                .and_then(|v| v.as_array())
+                .ok_or_else(invalid)?;
+            if views.iter().any(|v| v["mode"].as_str() != Some("table"))
+                || columns
+                    .iter()
+                    .any(|c| !matches!(c["type"].as_str(), Some("title" | "rich-text")))
+            {
+                return Err(invalid());
+            }
+        }
+        let children = b
+            .get("children")
+            .and_then(|v| v.as_array())
+            .ok_or_else(invalid)?;
+        stack.extend(children.iter().map(|b| (b, depth + 1)));
+    }
+    if let Some((_, inks)) = media {
+        if inks.keys().any(|id| {
+            matches!(id.as_str(), "__proto__" | "constructor" | "prototype")
+                || !image_ids.contains(id.as_str())
+        }) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn validate_native_props(value: &serde_json::Value, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    match value {
+        serde_json::Value::Array(a) => a.iter().all(|v| validate_native_props(v, depth + 1)),
+        serde_json::Value::Object(obj) => obj.iter().all(|(key, v)| {
+            if matches!(key.as_str(), "__proto__" | "constructor" | "prototype") {
+                return false;
+            }
+            if matches!(key.as_str(), "url" | "href" | "src" | "link") {
+                if let Some(url) = v.as_str() {
+                    let lower = url.to_ascii_lowercase();
+                    if url.chars().any(|c| c.is_control())
+                        || !["https://", "http://", "mailto:"]
+                            .iter()
+                            .any(|p| lower.starts_with(p))
+                    {
+                        return false;
+                    }
+                }
+            }
+            validate_native_props(v, depth + 1)
+        }),
+        _ => true,
+    }
+}
+
+fn validate_note_ink(raw: &str) -> Result<()> {
+    if raw.len() > MAX_NOTE_INK_BYTES {
+        return Err(Error::ReadingNote("笔迹数据过大".into()));
+    }
+    let invalid = || Error::ReadingNote("无效笔迹数据".into());
+    let strokes: Vec<NoteInkStroke> = if raw.trim_start().starts_with('[') {
+        serde_json::from_str(raw).map_err(|_| invalid())?
+    } else {
+        let doc: NoteInkV2 = serde_json::from_str(raw).map_err(|_| invalid())?;
+        if doc.version != 2
+            || doc
+                .strokes
+                .iter()
+                .any(|s| !s.width.is_finite() || !(1.0..=32.0).contains(&s.width))
+        {
+            return Err(invalid());
+        }
+        doc.strokes
+            .into_iter()
+            .map(|s| NoteInkStroke {
+                tool: s.tool,
+                points: s.points,
+            })
+            .collect()
+    };
+    if strokes.len() > 500
+        || strokes.iter().map(|s| s.points.len()).sum::<usize>() > 20_000
+        || strokes.iter().any(|s| {
+            !matches!(s.tool.as_str(), "pen" | "highlight")
+                || s.points.len() < 2
+                || s.points.len() > 1024
+                || s.points.iter().any(|p| {
+                    !p[0].is_finite()
+                        || !p[1].is_finite()
+                        || !(0.0..=800.0).contains(&p[0])
+                        || !(0.0..=365.0).contains(&p[1])
+                })
+        })
+    {
+        return Err(Error::ReadingNote("笔迹格式或数量超出限制".into()));
     }
     Ok(())
 }
@@ -6329,6 +6787,306 @@ copyright_stat: '0' * 1,</script>"#;
             after.markdown.as_deref(),
             Some("# 改过的标题\n\n第二版正文")
         );
+    }
+
+    #[test]
+    fn note_raw_markdown_round_trips_and_update_rejects_oversize_without_mutating() {
+        let (_directory, store) = temp_store();
+        let raw = "\n  # 原始标题\n\n- [ ] 保留段落\n    code\n\n  ";
+        let first = store.note_append(raw).unwrap();
+        assert_eq!(first.markdown.as_deref(), Some(raw));
+        let next = format!("\n{raw}\n{}\n", "長文段落\n\n".repeat(2000));
+        let updated = store.note_update(&first.article.id, &next).unwrap();
+        assert_eq!(updated.markdown.as_deref(), Some(next.as_str()));
+        assert_eq!(
+            store.get(&first.article.id).unwrap().markdown.as_deref(),
+            Some(next.as_str())
+        );
+        assert!(store
+            .note_update(&first.article.id, &"x".repeat(MAX_PAGE_BYTES + 1))
+            .is_err());
+        assert_eq!(
+            store.get(&first.article.id).unwrap().markdown.as_deref(),
+            Some(next.as_str())
+        );
+    }
+
+    #[test]
+    fn note_update_if_current_detects_concurrent_write_without_overwriting() {
+        let (_dir, store) = temp_store();
+        let note = store.note_append("original").unwrap();
+        let id = &note.article.id;
+        store
+            .note_update_if_current(id, "external", Some("original"))
+            .unwrap();
+        assert!(store
+            .note_update_if_current(id, "stale", Some("original"))
+            .is_err());
+        assert_eq!(store.get(id).unwrap().markdown.as_deref(), Some("external"));
+        assert_eq!(
+            store
+                .note_update_if_current(id, "next", Some("external"))
+                .unwrap()
+                .markdown
+                .as_deref(),
+            Some("next")
+        );
+    }
+
+    #[test]
+    fn note_rich_atomic_cas_original_and_cold_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(temp.path());
+        let original = "# 原始\n\n- [ ] 未完成\n";
+        let note = store.note_append(original).unwrap();
+        let id = &note.article.id;
+        assert_eq!(store.note_rich(id).unwrap(), None);
+        let markdown = "# 原始\n\n- [ ] 未完成\n\n新增";
+        let rich=serde_json::json!({"version":1,"markdown":markdown,"original":original,"blocks":[{"type":"block","id":"one","flavour":"affine:paragraph","version":1,"props":{"type":"text","text":{"$blocksuite:internal:text$":true,"delta":[{"insert":"新增"}]},"collapsed":false},"children":[]}]}).to_string();
+        assert!(store
+            .note_update_rich(id, markdown, Some("stale"), Some(&rich), None)
+            .is_err());
+        assert!(store
+            .note_update_rich(
+                id,
+                markdown,
+                Some(original),
+                Some(&rich.replace("affine:paragraph", "affine:embed")),
+                None
+            )
+            .is_err());
+        assert!(store
+            .note_update_rich(
+                id,
+                markdown,
+                Some(original),
+                Some(&rich.replace("未完成", "篡改")),
+                None
+            )
+            .is_err());
+        let malicious = rich.replace(
+            "\"insert\":\"新增\"",
+            "\"insert\":\"新增\",\"attributes\":{\"link\":\"javascript:alert(1)\"}",
+        );
+        assert!(store
+            .note_update_rich(id, markdown, Some(original), Some(&malicious), None)
+            .is_err());
+        assert_eq!(store.get(id).unwrap().markdown.as_deref(), Some(original));
+        store
+            .note_update_rich(id, markdown, Some(original), Some(&rich), None)
+            .unwrap();
+        assert!(store.note_update(id, "stale legacy writer").is_err());
+        assert!(store
+            .note_update_rich(id, markdown, Some(markdown), Some(&rich), None)
+            .is_err());
+        assert!(store
+            .note_update_rich(id, markdown, Some(markdown), None, Some(&rich))
+            .is_err());
+        let changed = rich.replace("\"id\":\"one\"", "\"id\":\"two\"");
+        store
+            .note_update_rich(id, markdown, Some(markdown), Some(&changed), Some(&rich))
+            .unwrap();
+        drop(store);
+        let reopened = ReadingStore::new(temp.path());
+        assert_eq!(
+            reopened.get(id).unwrap().markdown.as_deref(),
+            Some(markdown)
+        );
+        assert_eq!(
+            reopened.note_rich(id).unwrap().as_deref(),
+            Some(changed.as_str())
+        );
+        assert_eq!(reopened.note_ink(id).unwrap(), "[]");
+    }
+
+    #[test]
+    fn note_rich_v2_media_cas_and_cold_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(temp.path());
+        let original = "# Original";
+        let markdown = "# Original\n\nAfter image";
+        let note = store.note_append(original).unwrap();
+        let id = &note.article.id;
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRscAAAAASUVORK5CYII=";
+        let source = "TPBeaVtvhnvwFeEBrM7fy5s03q1pARS0SM2TeWpRu4o=";
+        let rich = serde_json::json!({
+            "version":2,"markdown":markdown,"original":original,
+            "assets":{(source):{"mime":"image/png","base64":png}},
+            "inkBlocks":{"ink":[{"tool":"pen","width":3,"points":[[1,2],[800,4096]]}]},
+            "blocks":[
+              {"type":"block","id":"ink","flavour":"affine:image","version":1,"props":{"caption":"","sourceId":source,"width":1,"height":1},"children":[]},
+              {"type":"block","id":"after","flavour":"affine:paragraph","version":1,"props":{"type":"text","text":{"$blocksuite:internal:text$":true,"delta":[{"insert":"After image"}]},"collapsed":false},"children":[]}
+            ]
+        });
+        for invalid in [
+            rich.to_string()
+                .replace(source, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+            rich.to_string().replace("image/png", "image/svg+xml"),
+            rich.to_string().replace("image/png", "image/jpeg"),
+            rich.to_string().replace(png, "AAAA"),
+            rich.to_string().replace("4096", "4097"),
+            rich.to_string().replace("inkBlocks", "invalid"),
+            rich.to_string()
+                .replace("\"inkBlocks\":{\"ink\"", "\"inkBlocks\":{\"after\""),
+        ] {
+            assert!(
+                store
+                    .note_update_rich(id, markdown, Some(original), Some(&invalid), None)
+                    .is_err(),
+                "accepted invalid media: {invalid}"
+            );
+        }
+        let mut missing = rich.clone();
+        missing["assets"] = serde_json::json!({});
+        assert!(store
+            .note_update_rich(
+                id,
+                markdown,
+                Some(original),
+                Some(&missing.to_string()),
+                None
+            )
+            .is_err());
+        let raw = rich.to_string();
+        store
+            .note_update_rich(id, markdown, Some(original), Some(&raw), None)
+            .unwrap();
+        assert!(store
+            .note_update_rich(id, markdown, Some(markdown), Some(&raw), None)
+            .is_err());
+        drop(store);
+        let reopened = ReadingStore::new(temp.path());
+        assert_eq!(
+            reopened.get(id).unwrap().markdown.as_deref(),
+            Some(markdown)
+        );
+        assert_eq!(
+            reopened.note_rich(id).unwrap().as_deref(),
+            Some(raw.as_str())
+        );
+        assert_eq!(reopened.note_ink(id).unwrap(), "[]");
+        // Legacy ink retains its original 365-unit canvas.
+        assert!(validate_note_ink(
+            r#"{"version":2,"strokes":[{"tool":"pen","width":3,"points":[[1,2],[800,4096]]}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn note_ink_persists_isolated_and_rejects_stale_or_invalid_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(tmp.path());
+        let note = store.note_append("# Synthetic note").unwrap();
+        let other = store.note_append("Other").unwrap();
+        let id = &note.article.id;
+        assert_eq!(store.note_ink(id).unwrap(), "[]");
+        let pen = r#"[{"tool":"pen","points":[[1,2],[4,6]]}]"#;
+        let highlighter = r#"[{"tool":"highlight","points":[[1,2],[2,3]]}]"#;
+        store.note_ink_update(id, pen, "[]").unwrap();
+        assert!(store.note_ink_update(id, highlighter, "[]").is_err());
+        assert!(store
+            .note_ink_update(id, r#"[{"tool":"svg","points":[[1,2],[4,6]]}]"#, pen)
+            .is_err());
+        assert!(store
+            .note_ink_update(id, r#"[{"tool":"pen","points":[[-1,2],[4,6]]}]"#, pen)
+            .is_err());
+        assert!(store.note_ink_update("missing", pen, "[]").is_err());
+        assert!(store
+            .note_ink_update(id, &" ".repeat(MAX_NOTE_INK_BYTES + 1), pen)
+            .is_err());
+        store.note_update(id, "Changed Markdown").unwrap();
+        drop(store);
+        let reopened = ReadingStore::new(tmp.path());
+        assert_eq!(reopened.note_ink(id).unwrap(), pen);
+        assert_eq!(reopened.note_ink(&other.article.id).unwrap(), "[]");
+        assert_eq!(
+            reopened.get(id).unwrap().markdown.as_deref(),
+            Some("Changed Markdown")
+        );
+        reopened.note_ink_update(id, "[]", pen).unwrap();
+        assert_eq!(reopened.note_ink(id).unwrap(), "[]");
+    }
+
+    #[test]
+    fn note_ink_v2_width_cas_and_reopen_preserve_original_markdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(tmp.path());
+        let raw = "# 原文\n\n- [ ] 保留\n\n";
+        let note = store.note_append(raw).unwrap();
+        let id = &note.article.id;
+        let legacy = r#"[{"tool":"pen","points":[[20,30],[600,30]]}]"#;
+        let v2 = r#"{"version":2,"strokes":[{"tool":"pen","width":5,"points":[[20,30],[200,30]]},{"tool":"pen","width":5,"points":[[400,30],[600,30]]},{"tool":"highlight","width":15,"points":[[40,60],[360,60]]}]}"#;
+        store.note_ink_update(id, legacy, "[]").unwrap();
+        assert_eq!(store.note_ink(id).unwrap(), legacy);
+        assert!(store.note_ink_update(id, v2, "[]").is_err());
+        assert!(store
+            .note_ink_update(id, &v2.replace("\"width\":5", "\"width\":99"), legacy)
+            .is_err());
+        assert!(store
+            .note_ink_update(id, &v2.replace("\"version\":2", "\"version\":3"), legacy)
+            .is_err());
+        store.note_ink_update(id, v2, legacy).unwrap();
+        drop(store);
+        let reopened = ReadingStore::new(tmp.path());
+        assert_eq!(reopened.note_ink(id).unwrap(), v2);
+        assert_eq!(reopened.get(id).unwrap().markdown.as_deref(), Some(raw));
+    }
+
+    #[test]
+    fn note_rich_upgrades_legacy_schema_without_rewriting_legacy_rows() {
+        let (_dir, store) = temp_store();
+        let root = store.root().to_path_buf();
+        let note = store
+            .note_append("# Legacy  \n\n未修改\n\n- [ ] todo\n")
+            .unwrap();
+        let id = &note.article.id;
+        let ink = r#"[{"tool":"pen","points":[[1,2],[4,6]]}]"#;
+        store.note_ink_update(id, ink, "[]").unwrap();
+        store.mark_note_triaged(id, "project://test").unwrap();
+        insert_fixture(&store, "old-article");
+        let before_note = store.get(id).unwrap();
+        let before_article = store.get("old-article").unwrap();
+        drop(store);
+        // Emulate the pre-rich schema, not any user-owned database.
+        let conn = Connection::open(root.join("reading.sqlite")).unwrap();
+        conn.execute_batch("ALTER TABLE articles DROP COLUMN note_rich;")
+            .unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            let reopened = ReadingStore::new(&root);
+            assert_eq!(reopened.note_rich(id).unwrap(), None);
+            assert_eq!(reopened.note_ink(id).unwrap(), ink);
+            assert_eq!(reopened.get(id).unwrap(), before_note);
+            assert_eq!(reopened.get("old-article").unwrap(), before_article);
+        }
+    }
+
+    #[test]
+    fn note_ink_legacy_schema_adds_default_without_rewriting_notes_or_articles() {
+        let (_dir, store) = temp_store();
+        let root = store.root().to_path_buf();
+        let note = store.note_append("# Legacy note\n\nUser body").unwrap();
+        insert_fixture(&store, "old-article");
+        let before_note = store.get(&note.article.id).unwrap();
+        let before_article = store.get("old-article").unwrap();
+        // Synthetic old schema: remove only the new column from a throwaway DB,
+        // matching pre-ink storage; the live reading database is never opened.
+        drop(store);
+        let conn = Connection::open(root.join("reading.sqlite")).unwrap();
+        conn.execute_batch("ALTER TABLE articles DROP COLUMN note_ink;")
+            .unwrap();
+        drop(conn);
+        let reopened = ReadingStore::new(&root);
+        assert_eq!(reopened.note_ink(&note.article.id).unwrap(), "[]");
+        assert_eq!(
+            reopened.get(&note.article.id).unwrap().markdown,
+            before_note.markdown
+        );
+        assert_eq!(
+            reopened.get("old-article").unwrap().content_html,
+            before_article.content_html
+        );
+        assert!(reopened.note_ink("old-article").is_err());
     }
 
     #[test]

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { AiView } from './components/AiView';
 import { ContractView } from './components/ContractView';
 import { CaptureView } from './components/CaptureView';
+import {activeNoteEditors,flushAllNoteEditors} from './components/NoteWorkspace';
 import { Icon } from './components/Icon';
 import { CommandBar } from './components/CommandBar';
 import { ColumnSetupDialog } from './components/ColumnSetupDialog';
@@ -57,7 +58,8 @@ interface CompletionRequest {
 export function App() {
   // 目标 is the landing view: in-flight work, the queue, and finished work on
   // one surface, so "what should I do now" is answered without navigating.
-  const [activeView, setActiveView] = React.useState<MainView>('goal');
+  const [activeView, setActiveViewRaw] = React.useState<MainView>('goal');
+  const setActiveView=React.useCallback((view:MainView)=>{if(!activeNoteEditors())setActiveViewRaw(view);else void flushAllNoteEditors().then(ok=>{if(ok)setActiveViewRaw(view);});},[]);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [settingsSection, setSettingsSection] = React.useState<'tabs' | null>(null);
   const [projectPickerOpen, setProjectPickerOpen] = React.useState(false);
@@ -471,6 +473,11 @@ export function App() {
               partialTriages={model.partialTriages}
               readOnly={readOnly}
               onAppend={model.appendCapture}
+              onPersist={async (id, text, expected,revision) => {
+                const ok = await readingModel.noteUpdate(id, text, expected,revision);
+                if (ok) model.updateCaptureText(id, text);
+                return ok;
+              }}
               onDelete={model.deleteCapture}
               onTriage={model.triageCapture}
               triageUnavailable={sourceBoundUnavailable || Boolean(selected && !selected.writable)}

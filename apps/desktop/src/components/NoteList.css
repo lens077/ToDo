@@ -1,0 +1,88 @@
+/* Virgo 随记 R06.3: collapse the note index, not the application's navigation. */
+.capture-view.capture-writing .capture-writing__listhead { gap: 8px; }
+.capture-view.capture-writing .capture-writing__listbar { display:flex; align-items:center; min-width:0; gap:3px; }
+.capture-view.capture-writing .capture-writing__listbar h2 { margin-right:auto; font-size:16px; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.capture-view.capture-writing .capture-writing__listbar .text-action,
+.capture-view.capture-writing .capture-writing__rail-switch { width:34px; height:34px; min-height:34px; display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; border:1px solid transparent; border-radius:var(--radius-control); color:var(--ink-2); }
+.capture-view.capture-writing .capture-writing__listbar .text-action:hover,
+.capture-view.capture-writing .capture-writing__rail-switch:hover { background:var(--bg); border-color:var(--hairline); color:var(--ink); }
+.capture-view.capture-writing .capture-writing__listbar .text-action svg,
+.capture-view.capture-writing .capture-writing__rail-switch svg { width:18px; height:18px; }
+.capture-view.capture-writing .capture-writing__listnew { background:var(--accent-wash); color:var(--accent); }
+.capture-view.capture-writing .capture-writing__newink { width:100%; min-height:34px; font-size:12px; text-align:center; border:1px solid var(--hairline); border-radius:var(--radius-control); }
+.capture-view.capture-writing .capture-summary .capture-summary__shortcut,
+.capture-view.capture-writing .capture-writing__listbar .capture-writing__collapse,
+.capture-view.capture-writing .capture-writing__rail-switch,
+.capture-view.capture-writing .capture-writing__format-dock { display:none; }
+.capture-view.capture-writing .capture-summary__open:focus-visible,
+.capture-view.capture-writing .capture-writing__listbar .text-action:focus-visible,
+.capture-view.capture-writing .capture-writing__rail-switch:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+
+@media (max-width:900px) {
+  .capture-view.capture-writing .capture-writing__listbar .capture-writing__listnew { width:44px; height:44px; min-height:44px; }
+  .capture-view.capture-writing .capture-writing__newink,
+  .capture-view.capture-writing .capture-summary__open { min-height:44px; }
+}
+
+/* Landscape tablet and desktop: preserve both the editor and the note index. */
+@media (min-width:901px) {
+  .capture-view.capture-writing[data-selected] .capture-writing__grid,
+  .capture-view.capture-writing[data-selected=true][data-detail=false] .capture-writing__grid {
+    display:grid; grid-template-columns:minmax(176px, min(25%, 240px)) minmax(0,1fr);
+    gap:12px; align-items:start; margin:0 10px 16px;
+  }
+  .capture-view.capture-writing[data-selected] .capture-writing__list,
+  .capture-view.capture-writing[data-selected=true][data-detail=false] .capture-writing__list {
+    display:flex; flex-direction:column; min-width:0; min-height:0;
+    max-height:calc(100dvh - 150px); overflow:hidden;
+  }
+  .capture-view.capture-writing[data-selected] .capture-writing__detail,
+  .capture-view.capture-writing[data-selected=true][data-detail=false] .capture-writing__detail { display:block; }
+  .capture-view.capture-writing[data-selected] .capture-writing__back { display:none; }
+  .capture-view.capture-writing .capture-writing__listbar .capture-writing__collapse { display:inline-flex; }
+  .capture-view.capture-writing .capture-writing__collapse svg { transform:scaleX(-1); }
+  .capture-view.capture-writing .capture-writing__listhead { flex:none; }
+  .capture-view.capture-writing .capture-list { min-height:0; overflow-y:auto; overscroll-behavior-y:contain; scrollbar-width:thin; }
+  .capture-view.capture-writing .capture-writing__list > .note-hint { flex:none; }
+  .capture-view.capture-writing[data-list-collapsed=true][data-selected] .capture-writing__grid {
+    grid-template-columns:44px minmax(0,1fr); gap:8px;
+  }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__list {
+    padding:4px; gap:5px; align-items:stretch; width:44px; border-radius:var(--radius-control);
+  }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__listhead { margin:0; gap:0; }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__listbar { justify-content:center; }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__listbar h2,
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__listnew,
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__newink,
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__list > .note-hint,
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__list > p { display:none; }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-list { gap:4px; scrollbar-width:none; }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-list::-webkit-scrollbar { display:none; }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary {
+    width:34px; height:34px; box-sizing:border-box; border-radius:7px; background:transparent; border-color:transparent;
+  }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary.is-selected { background:var(--accent-wash); border-color:var(--accent); }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary__open {
+    width:100%; height:100%; display:grid; place-items:center; padding:0; min-height:0; color:var(--ink-2);
+  }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary.is-selected .capture-summary__open { color:var(--accent); font-weight:600; }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary__open:hover { background:var(--bg); }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary__open strong,
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary__excerpt,
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary__open time { display:none; }
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-summary .capture-summary__shortcut {
+    display:block; max-width:100%; overflow:hidden; white-space:nowrap; font-size:12px; font-weight:550; text-align:center; line-height:1.1;
+  }
+  /* A real editor may portal its single toolbar into this dock. No blank rail
+     or misleading switch is displayed until there is an actual toolbar. */
+  .capture-view.capture-writing[data-list-collapsed=true] .capture-writing__list:has(.capture-writing__format-dock:not(:empty)) .capture-writing__rail-switch { display:inline-flex; }
+  .capture-view.capture-writing[data-list-collapsed=true][data-rail-mode=tools] .capture-writing__format-dock:not(:empty) {
+    display:block; min-width:0; min-height:0; overflow-y:auto; scrollbar-width:none;
+  }
+  .capture-view.capture-writing[data-list-collapsed=true][data-rail-mode=tools] .capture-writing__list:has(.capture-writing__format-dock:not(:empty)) .capture-list { display:none; }
+  /* Explicit existing handwrite/focus mode still dedicates the full window to the note. */
+  .capture-view.capture-writing[data-selected=true]:has(.note-workspace[data-focus=true]) .capture-writing__grid { grid-template-columns:minmax(0,1fr); }
+  .capture-view.capture-writing[data-selected=true]:has(.note-workspace[data-focus=true]) .capture-writing__list { display:none; }
+  .capture-view.capture-writing[data-selected=true]:has(.note-workspace[data-focus=true]) .capture-writing__back { display:inline-flex; }
+}

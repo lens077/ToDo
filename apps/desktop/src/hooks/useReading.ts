@@ -279,10 +279,11 @@ export function useReading() {
   }, []);
 
   /** 编辑随记：整篇重渲染并刷新 updated_at。 */
-  const noteUpdate = React.useCallback(async (id: string, markdown: string): Promise<boolean> => {
+  const noteUpdate = React.useCallback(async (id: string, markdown: string, expected?: string,revision?:import('../lib/noteDraft').RichRevision): Promise<boolean> => {
     mark(id, true);
     try {
-      const detail = await reading.noteUpdate(id, markdown);
+      const detail = await reading.noteUpdate(id, markdown, expected,revision);
+      if (detail.markdown !== markdown) throw new Error('保存返回的内容与当前文字不一致，请重新打开核实。');
       const { content_html: _h, markdown: _m, image_dir: _d, annotations: _a, ...summary } = detail;
       setArticles((current) => current.map((article) => (article.id === summary.id ? summary : article)));
       return true;
@@ -387,8 +388,10 @@ export function useReading() {
           setOpening(null);
         }
         setOpen((current) => (current && current.id === id ? null : current));
+        return true;
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : String(caught));
+        return false;
       } finally {
         mark(id, false);
       }

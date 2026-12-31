@@ -462,15 +462,15 @@ export function useDesktop() {
   }, [applySnapshot, refreshSnapshot, withBusy]);
 
   const appendCapture = React.useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string): Promise<Capture | null> => {
       try {
         const created = await withBusy('capture:new', () => desktop.captureAppend(text));
         setCaptures(created.captures);
         setBanner(null);
-        return true;
+        return created.capture;
       } catch (error) {
         setBanner(bannerFor(error));
-        return false;
+        return null;
       }
     },
     [withBusy],
@@ -682,5 +682,6 @@ export function useDesktop() {
     triageCapture,
     /** 收件箱随记即分拣面板数据源（A′）：进入随记视图时刷新一次。 */
     refreshCaptures: loadCaptures,
+    updateCaptureText: (id: string, text: string) => setCaptures(current => current.map(capture => capture.id === id ? {...capture, text} : capture)),
   };
 }

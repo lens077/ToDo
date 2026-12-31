@@ -62,6 +62,12 @@ struct ServerList {
     articles: Vec<ReadingArticle>,
 }
 
+// The existing URL-based article sync API has no note revision protocol.
+// Do not transmit local note identifiers/context or fetch remote note URLs.
+fn article_sync_eligible(article: &ReadingArticle) -> bool {
+    article.kind != "note" && !article.url.starts_with("note://")
+}
+
 fn context_json(input: &todo_core::ReadingContext) -> serde_json::Value {
     serde_json::json!({
         "saved_reason": input.saved_reason,
@@ -124,12 +130,14 @@ where
     let server: HashMap<String, ReadingArticle> = server_list
         .articles
         .into_iter()
+        .filter(article_sync_eligible)
         .map(|article| (article.url.clone(), article))
         .collect();
 
     let local_list = store.list().map_err(|error| error.to_string())?;
     let local: HashMap<String, ReadingArticle> = local_list
         .into_iter()
+        .filter(article_sync_eligible)
         .map(|article| (article.url.clone(), article))
         .collect();
 
@@ -320,6 +328,51 @@ mod tests {
         assert_eq!(report.pulled, 0);
         assert_eq!(report.pushed, 0);
         drop(guard);
+    }
+
+    #[test]
+    fn sync_local_note_never_leaves_device() {
+        use std::io::{Read, Write};
+        let _serial = test_serial();
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path().join("reading"));
+        let note = store.note_append("# 本机私有\n\n不发送").unwrap();
+        let mut remote_note = server_article_json(99);
+        remote_note["kind"] = serde_json::json!("note");
+        remote_note["url"] = serde_json::json!("note://not-local");
+        let body = serde_json::json!({"articles":[remote_note]}).to_string();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0; 1];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+                assert!(request.len() < 16384);
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            assert!(String::from_utf8(request)
+                .unwrap()
+                .starts_with("GET /articles "));
+            // Drop the synthetic listener: if the client tries a second request,
+            // its report must contain an error, which the test rejects.
+        });
+        let report = run(&store, &format!("http://{address}"), "synthetic-token").unwrap();
+        server.join().unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!((report.pushed, report.pulled), (0, 0));
+        assert_eq!(store.get(&note.article.id).unwrap().markdown, note.markdown);
+        assert_eq!(store.list().unwrap().len(), 1);
     }
 
     fn server_article_json(index: usize) -> serde_json::Value {
