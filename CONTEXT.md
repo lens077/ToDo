@@ -92,3 +92,5 @@ _Avoid_: Daily task list, separate inbox
 ## Web 发布安全门禁
 
 2026-12-31 Nuclei 扫描发现公开部署配置及首页安全响应头缺失。Web 发布前对最终上传目录执行 `python3 scripts/web-security-check.py artifact <目录> --platform <static|edgeone|cloudflare>`，平台专有配置只能交给明确消费该配置的平台。发布后对实际 HTTPS HTML 页面执行 `python3 scripts/web-security-check.py http <URL>`，不可用记为 UNKNOWN。源码检查不能代替运行态验收，异常必须回写既有任务中心并追踪。CSP/HSTS 的部署先在预览或测试环境验证，不覆盖已有更严格的页面策略。
+
+- 2026-12-30（Android 另存为 HTML 续）：隔离候选新增复制真实保存位置+原始内容 URI，并使用 native 可持久清单分享完整 HTML+已保存 img/ ZIP。两个真实Android模拟器保存入口 MediaStore/SAF 均通过，SAF重启后读取授权/接收器真实读取两图 ZIP 已证，真实设备未安装；详情 `.project/design/android-export-share-20261230/README.md`。原 PC 与阅读事实源不变，未发布；与并行网络代理分支待审核合并。

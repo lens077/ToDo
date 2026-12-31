@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { useAuth, type AuthBusy } from '../hooks/useAuth';
 import type { AuthStatus } from '../lib/auth';
 import { MobileTabBarEditor } from './MobileTabBarEditor';
+import { ReadingNetworkSettingsPanel } from './ReadingNetworkSettingsPanel';
 import { navItems, type MainView } from './Sidebar';
 
 interface SettingsDialogProps {
@@ -144,6 +145,8 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
               </span>
             </label>
           </section>
+
+          <ReadingNetworkSettingsPanel />
 
           <section className="settings-group" aria-labelledby="settings-export-naming">
             <h3 id="settings-export-naming">另存为命名</h3>

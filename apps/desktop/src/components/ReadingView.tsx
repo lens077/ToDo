@@ -14,9 +14,11 @@ import {
   type BatchScope,
   type ReadingArticle,
   type ReadingFilter,
+  type ReadingNetworkRoute,
 } from '../lib/reading';
 import { Icon } from './Icon';
 import { ReaderContextMenu } from './ReaderContextMenu';
+import { MobileSavedActions } from './MobileSavedActions';
 import { useArticleExport, openExportedFile, openExportedDir, DIR_MISSING_MESSAGE, type ExportNotice } from '../hooks/useArticleExport';
 import { listExportRecords, clearExportRecord, type ReadingExportRecord } from '../lib/readingExportRecords';
 import { isAndroidRuntime } from '../lib/platform';
@@ -74,6 +76,7 @@ interface ReadingCardProps {
   onRetry: (id: string) => void;
   /** 常驻「打开目录」：失败时由调用方切换成「重新下载」提示。 */
   onOpenSavedDir: (record: ReadingExportRecord) => void;
+  onResaveHtml: (id: string) => void;
   /** 右键卡片直接弹「另存为」菜单，不必先进文章（sv2md9）。 */
   onExportMenu: (id: string, position: { x: number; y: number }) => void;
 }
@@ -83,7 +86,7 @@ function displayExcerpt(excerpt: string): string {
   return excerpt.replace(/^(原创[，,]?\s*)(\S+)\s+(.+)$/, '$1$2 · $3');
 }
 
-function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRemove, onRetry, onOpenSavedDir, onExportMenu }: ReadingCardProps) {
+function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRemove, onRetry, onOpenSavedDir, onResaveHtml, onExportMenu }: ReadingCardProps) {
   const state = readingState(article);
   const percent = state === 'read' ? 100 : article.progress_percent;
   const parsing = article.parse_status === 'pending';
@@ -108,7 +111,7 @@ function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRe
         <span className="reading-card__body">
           <span className="reading-card__title">{article.title}</span>
           {article.excerpt && <span className="reading-card__excerpt">{displayExcerpt(article.excerpt)}</span>}
-          {failed && article.parse_error && (
+          {(failed || parsing) && article.parse_error && (
             <span className="reading-card__parse-reason" title={article.parse_error}>{article.parse_error}</span>
           )}
           <span className="reading-card__meta">
@@ -154,9 +157,14 @@ function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRe
         )}
         {savedDir && (
           <div className="reading-card__saved">
-            <span className="reading-chip reading-chip--saved" title={savedDir.dir}>
-              <Icon name="folder" />已保存
-            </span>
+            {isAndroidRuntime() ? (
+              <details className="reading-mobile-saved-menu">
+                <summary className="reading-chip reading-chip--saved" title={savedDir.dir}><Icon name="folder" />已保存</summary>
+                <MobileSavedActions record={savedDir} onResave={() => onResaveHtml(savedDir.articleId)} />
+              </details>
+            ) : (
+              <span className="reading-chip reading-chip--saved" title={savedDir.dir}><Icon name="folder" />已保存</span>
+            )}
             {/* Android 的导出落在 MediaStore/SAF 里，没有可按路径打开的目录。 */}
             {!isAndroidRuntime() && (
               <button
@@ -387,6 +395,7 @@ function NoteDrawer({
 
 export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
   const [draft, setDraft] = React.useState('');
+  const [networkRoute, setNetworkRoute] = React.useState<ReadingNetworkRoute>('auto');
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [batchOpen, setBatchOpen] = React.useState(false);
   const [batchScope, setBatchScope] = React.useState<BatchScope>('all');
@@ -486,8 +495,8 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
     markClipboardHandled(clipboard.fingerprint);
     const urls = clipboard.urls;
     setClipboard(null);
-    if (urls.length === 1) await model.add(urls[0]);
-    else await model.addBatch(urls);
+    if (urls.length === 1) await model.add(urls[0], networkRoute);
+    else await model.addBatch(urls, networkRoute);
   };
 
   const submit = async () => {
@@ -497,12 +506,12 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
     if (pasted.length > 1) {
       setDraft('');
       inputRef.current?.focus();
-      await model.addBatch(pasted);
+      await model.addBatch(pasted, networkRoute);
       return;
     }
     // A′ 分流：识别出链接 → 文章（后台解析）；其余文本 → 随记（Markdown 直存）。
     const saved = detectedUrl
-      ? await model.add(detectedUrl)
+      ? await model.add(detectedUrl, networkRoute)
       : await model.noteAppend(draft);
     if (saved) {
       setDraft('');
@@ -610,6 +619,16 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
           >
             {isLinkDraft ? '检测到链接 → 存为文章，正文自动抓取解析' : '直接打字 → 存入随记'}
           </span>
+          {(isLinkDraft || batchOpen || clipboard) && (
+            <label className="reading-route-choice">
+              <span>文章网络</span>
+              <select aria-label="文章导入网络" value={networkRoute} disabled={model.adding || model.batch.running}
+                onChange={event => setNetworkRoute(event.target.value as ReadingNetworkRoute)}>
+                <option value="auto">优先直连</option>
+                <option value="proxy">直接代理</option>
+              </select>
+            </label>
+          )}
           <span className="inbox-add__spacer" />
           {!isMobilePlatform && (
             <button type="button" className="inbox-add__tool" disabled={model.adding || model.batch.running} data-tip="从浏览器保存当前页——抓取浏览器当前标签页的正文，解析后存为文章（桌面端功能）。" onClick={() => void importCurrentBrowserPage()}>
@@ -660,7 +679,7 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
             <button
               type="button"
               disabled={batchUrls.length === 0 || model.batch.running}
-              onClick={() => void model.addBatch(batchUrls).then(() => {
+              onClick={() => void model.addBatch(batchUrls, networkRoute).then(() => {
                 setBatchDraft('');
                 setBatchOpen(false);
               })}
@@ -770,7 +789,7 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
               disabled={exportBusy}
               onClick={() => {
                 const target = exportNotice.redownload;
-                if (target) void exportArticle(target.id, target.format);
+                if (target) void exportArticle(target.id, target.format, target.route);
               }}
             >
               <Icon name="download" /> 重新下载
@@ -786,6 +805,12 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
                 <button type="button" onClick={() => void openExportedDir(exportNotice, reportExportNotice)}>
                   <Icon name="folder" /> 打开目录
                 </button>
+              )}
+              {exportNotice.mobile && exportNotice.path && exportNotice.redownload && (
+                <MobileSavedActions
+                  record={{ articleId: exportNotice.redownload.id, path: exportNotice.path, uri: exportNotice.uri, receiptId: exportNotice.receiptId, format: exportNotice.redownload.format }}
+                  onResave={() => { if (exportNotice.redownload) void exportArticle(exportNotice.redownload.id, 'html'); }}
+                />
               )}
               {!exportNotice.mobile && exportNotice.dir && (
                 <button type="button" onClick={() => void copyExportPath(exportNotice.dir ?? '')}>
@@ -836,6 +861,7 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
                 }}
                 onRetry={(id) => void model.retryParse(id)}
                 onOpenSavedDir={(record) => void openSavedDirFromCard(record)}
+                onResaveHtml={(id) => void exportArticle(id, 'html')}
                 onExportMenu={(id, position) => {
                   if (exportBusy) return;
                   setExportMenu({ id, ...position });
@@ -860,7 +886,7 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
         <ReaderContextMenu
           x={exportMenu.x}
           y={exportMenu.y}
-          onExport={(format) => void exportArticle(exportMenu.id, format)}
+          onExport={(format, route) => void exportArticle(exportMenu.id, format, route)}
           onClose={() => setExportMenu(null)}
         />
       )}

@@ -104,6 +104,8 @@ export function resolveExportNaming(settings: Pick<AppSettings, 'exportNaming' |
   return { prefix: '', suffix: READING_EXPORT_PRODUCT_SUFFIX };
 }
 
+export type ReadingNetworkRoute = 'auto' | 'proxy';
+
 export interface ReadingExportResult {
   /** 主文件（包裹目录里）的绝对路径。 */
   path: string;
@@ -111,12 +113,14 @@ export interface ReadingExportResult {
   dir: string;
   /** 保存进 `img/` 的图片数量。 */
   images: number;
+  network_warning?: string | null;
 }
 
 /** Android：`path` / `dir` 是展示路径（下载目录或 SAF 目录下的相对位置），
  * `uri` 是主文件的 content:// 地址，用来交给系统查看器打开。 */
 export interface MobileExportResult extends ReadingExportResult {
   uri?: string;
+  receipt_id?: string;
 }
 
 function emptyContext(): ReadingContext {
@@ -566,8 +570,8 @@ export const reading = {
     throw new ReadingError('浏览器模式无法解析微信链接');
   },
 
-  async add(url: string): Promise<ReadingArticleDetail> {
-    if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_add', { url });
+  async add(url: string, route: ReadingNetworkRoute = 'auto'): Promise<ReadingArticleDetail> {
+    if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_add', { url, route });
     await new Promise((resolve) => window.setTimeout(resolve, 600));
     const existing = mockArticles.find((article) => article.url === url);
     if (existing) return existing;
@@ -661,13 +665,13 @@ export const reading = {
   },
 
   /** 毫秒级入列，正文在后台解析；连续添加不会被上一次抓取阻塞。 */
-  async quickAdd(url: string): Promise<ReadingArticle> {
-    if (isTauriRuntime()) return call<ReadingArticle>('reading_quick_add', { url });
-    return mockSummary(await this.add(url));
+  async quickAdd(url: string, route: ReadingNetworkRoute = 'auto'): Promise<ReadingArticle> {
+    if (isTauriRuntime()) return call<ReadingArticle>('reading_quick_add', { url, route });
+    return mockSummary(await this.add(url, route));
   },
 
-  async retryParse(id: string): Promise<ReadingArticle> {
-    if (isTauriRuntime()) return call<ReadingArticle>('reading_retry_parse', { id });
+  async retryParse(id: string, route?: ReadingNetworkRoute): Promise<ReadingArticle> {
+    if (isTauriRuntime()) return call<ReadingArticle>('reading_retry_parse', { id, route });
     const found = mockFind(id);
     found.parse_status = 'ok';
     return mockSummary(found);
@@ -744,8 +748,8 @@ export const reading = {
   },
 
   /** Re-fetch: only source metadata/body change; context is untouched. */
-  async refetch(id: string): Promise<ReadingArticleDetail> {
-    if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_refetch', { id });
+  async refetch(id: string, route?: ReadingNetworkRoute): Promise<ReadingArticleDetail> {
+    if (isTauriRuntime()) return call<ReadingArticleDetail>('reading_refetch', { id, route });
     const found = mockFind(id);
     found.title = `${found.title}（已重新解析）`;
     found.context.parse_status = 'ok';
@@ -815,9 +819,9 @@ export const reading = {
   },
 
   /** 另存为 HTML / Markdown：在所选目录下建包裹目录（正文 + img/），命名用前后缀。 */
-  async exportArticle(id: string, format: ReadingExportFormat, dir: string, naming: ReadingExportNaming): Promise<ReadingExportResult> {
+  async exportArticle(id: string, format: ReadingExportFormat, dir: string, naming: ReadingExportNaming, route: ReadingNetworkRoute = 'auto'): Promise<ReadingExportResult> {
     if (isTauriRuntime()) {
-      return call<ReadingExportResult>('reading_export_article', { id, format, dir, prefix: naming.prefix, suffix: naming.suffix });
+      return call<ReadingExportResult>('reading_export_article', { id, format, dir, prefix: naming.prefix, suffix: naming.suffix, route });
     }
     const found = mockFind(id);
     const name = `${naming.prefix}${found.title}${naming.suffix}`;
@@ -825,11 +829,23 @@ export const reading = {
   },
 
   /** Android 专用：先由原生弹窗选「下载目录 / 其他目录」，再发布暂存产物。 */
-  async exportArticleMobile(id: string, format: ReadingExportFormat, naming: ReadingExportNaming): Promise<MobileExportResult> {
+  async exportArticleMobile(id: string, format: ReadingExportFormat, naming: ReadingExportNaming, route: ReadingNetworkRoute = 'auto'): Promise<MobileExportResult> {
     if (isTauriRuntime()) {
-      return call<MobileExportResult>('reading_export_article_mobile', { id, format, prefix: naming.prefix, suffix: naming.suffix });
+      return call<MobileExportResult>('reading_export_article_mobile', { id, format, prefix: naming.prefix, suffix: naming.suffix, route });
     }
     throw new Error('浏览器版不支持另存到手机目录，请使用桌面端或 Android 应用。');
+  },
+
+  /** Android native clipboard: copy the saved relative location plus the recorded content URI. */
+  async copySavedLocation(path: string, uri: string): Promise<void> {
+    if (isTauriRuntime()) return call<void>('reading_copy_saved_location', { path, uri });
+    throw new Error('请使用 Android 应用复制保存位置。');
+  },
+
+  /** The native receipt, not a renderer-provided file list, bounds the ZIP. */
+  async shareSavedArticle(id: string, receiptId: string): Promise<void> {
+    if (isTauriRuntime()) return call<void>('reading_share_saved_article', { id, receiptId });
+    throw new Error('请使用 Android 应用分享完整文章包。');
   },
 
   /** Android：用 content:// 地址交给系统查看器打开导出的正文。 */

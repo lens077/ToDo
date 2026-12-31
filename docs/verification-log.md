@@ -1595,6 +1595,29 @@ file=…/images/<id>/cover.jpg size=843848
 - 原生 iconutil 解出 11 个 ICNS 尺寸/比例；Windows ICO 7 帧和网站 ICO 3 帧头/PNG 尺寸验证。前端生产构建、网站构建、8/8 品牌身份测试、contract guided 检查通过。未运行长客户端打包或签名；未验证真实 Dock/Launcher/Explorer/NSIS/Linux 菜单，不发布。
 - 维护说明：[品牌图标](brand-icons.md)；独立本地证据 `.scratch/icon-integration-evidence/`（不纳入产品补丁）。原工作区保留。
 
+## 2026-12-30 · 阅读网络预算（2ex1nj）
+
+- 源码基线 8575610，独立分支 `fix/article-network-deadline-20261230`。现有单 HTTP 请求 30 秒，X 回退和图片串行可能累加；reqwest 未启用 system-proxy。现在直接路由、配置代理仅超时回退、剩余预算和超时错误/代理重试提示独立。
+- 实际验证：定向 Rust 6/6（真实本机慢 origin / HTTP 代理、未配置、不可连接、直接成功、503 不重试、设置保存/非法参数及图片预算耗尽）；todo-desktop `cargo check --offline` 通过；前端 TypeScript/Vite 构建通过；Chromium 设置/Pro 回归 3/3（首次移动入口选择器误用「设置」，修正为真实「我的」后通过），浅/深 1440/768/390 共六个真实浏览器截图，组内横向溢出 ≤1px；`todo contract check` 通过。
+- 未验证：真实用户网络代理是否启用、实际公网文章来源、系统 VPN 在各端行为、正式客户端构建/安装；未触碰原阅读库、正式 Android 或 Web 发布。任务保持进行中，待与独立随记版本整合与真机验收。
+
+## 2026-12-30 文章网络按次代理选择（隔离候选）
+
+- 基线 568be66d81：缺省超时10秒、缺省代理回环地址（未自动启用），已设自定义/清空保存语义不变。导入、重试、另存文档使用显式路由；代理模式不得隐式回到直连，未完全下载的图片保留链接并提示。
+- 实测 Rust HTTP fixture 11/11（0.47秒），todo-desktop 本地 cargo check、TS typecheck、Vite 构建通过；Chromium 3/3（12.3秒），1440/768/390 × 浅深，36张候选/基线截图。浏览器 mock 只证明界面行为；原生路径由真实本机 HTTP fixture 证明。
+- 未触及公网、真实账户、Android设备和正式部署。多工作树合并后需复验。
+
+## 2026-12-30 Android 保存后交接（隔离候选）
+
+r4基线568be66；独立Kotlin生产类 JVM probe 19断言、TS/build、Android synthetic IPC Chromium 3/3、两轮真实 Android ARM64 release 构建、Android17全新断网 emulator 真正 MediaStore/SAF保存两图片，SAF重启后本地测试接收器通过系统 chooser 只读提取 ZIP三项，离线HTML图均16×16，0 HTTP；原生剪贴板真实粘贴相对路径与content URI。删除合成已保存图片后Share拒绝、回到重新保存，未打开chooser；末尾简短错误文案仅最终 Kotlin compile 通过、尚未重构整包。证据和边界 `.project/design/android-export-share-20261230/README.md`；未用真机、真实资料或正式签名/发布。
+
+## 2026-12-31 Android 保存与分享组合验收
+
+- 从最新远端主线隔离移植代理与 Android 文章交接，未纳入随记重写或官网改动。原生 QA APK 构建于产品源码 e168069，Android arm64-v8a、versionName 0.1.2 / versionCode 1003、临时开发证书签名（v2/v3），SHA256 bbeb2d083e73b773f25d95efc1d65a37fb49d53dc9053618cc7ca3922cdc123c。其后合并代理分支已验证的 Clippy 等价收敛：将代理回退选项用 Option 表达；未重新打包该等价重构，QA 包不是发行版。
+- Chromium 代理设置和路由测试 3/3、Android 保存/重启/悬挂记录/代理直接保存及 receipt 分享测试 4/4。旧用例因新增「代理另存为 HTML」出现同名子串歧义，修正精确定位并新增显式 IPC route 断言。
+- 新 QA APK 真正安装到已有离线 Android 17 专用 emulator（只清空此前合成测试应用，未访问真实设备内容）：点击代理另存为 HTML，MediaStore 保存两张合成 PNG；强停重启后点击已保存→分享→实际 system chooser 选择本地测试接收器，读取只读 FileProvider ZIP。ZIP 完整 1070B（SHA256 264216ae3979de181b4c29b78588013ba9cf3e4f0a2bf5672118ddd10b1549b2），HTML 和两张图片三份 SHA256 与实际 MediaStore 保存在原目录的字节逐项一致，HTML 保留 img/1.png、img/2.png 相对地址。无外部应用发送。
+- 已连接的实体设备运行 0.1.3/1005；本 QA 包较旧且签名仅供 QA，不覆盖安装、不回退用户的编辑引擎或数据库。真机本地验证需后续把两项分支合入用户正在开发的新版后签发。
+
 ## 2026-12-31 Theo V06-120：SSE 尾沿对账
 
 - 原因：上次同步完成后 1 秒内的末次 SSE 变更被直接忽略；同步锁忙时的跳过亦未保留通知。
