@@ -1174,6 +1174,8 @@ pub fn run() {
             reading::reading_export_article,
             reading::reading_export_article_mobile,
             reading::reading_open_exported_mobile,
+            reading::reading_copy_saved_location,
+            reading::reading_share_saved_article,
             workspace::workspace_list,
             workspace::workspace_create,
             workspace::workspace_rename,

@@ -25,7 +25,9 @@ export interface ExportNotice {
   dir?: string;
   /** Android：主文件的 content:// 地址；「打开」走系统查看器。 */
   uri?: string;
-  /** Android：导出落在下载目录/SAF 目录，不显示「打开目录」「复制路径」。 */
+  /** Native manifest for exact HTML + saved images, not a renderer-supplied file list. */
+  receiptId?: string;
+  /** Android：展示相对位置与内容 URI，不显示 PC 绝对路径。 */
   mobile?: boolean;
   /** `dir-missing` 时用来重存：文章 ID 与上次的格式。 */
   redownload?: { id: string; format: ReadingExportFormat; route?: ReadingNetworkRoute };
@@ -62,6 +64,7 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
             path: result.path,
             dir: result.dir,
             uri: result.uri,
+            receiptId: result.receipt_id,
             format,
             images: result.images,
             savedAt: Date.now(),
@@ -72,6 +75,7 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
             path: result.path,
             dir: result.dir,
             uri: result.uri,
+            receiptId: result.receipt_id,
             mobile: true,
             redownload: { id: articleId, format, route },
           });

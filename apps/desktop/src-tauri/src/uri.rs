@@ -137,6 +137,8 @@ pub struct PublishedExport {
     pub uri: Option<String>,
     #[serde(default)]
     pub files: u64,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -165,22 +167,27 @@ pub async fn choose_export_target() -> Result<Option<ExportTarget>, String> {
 pub async fn publish_download(
     source_dir: &str,
     relative_dir: &str,
+    article_id: Option<&str>,
 ) -> Result<PublishedExport, String> {
     bridge::handle()?
         .run_mobile_plugin_async(
             "publishDownload",
-            serde_json::json!({ "sourceDir": source_dir, "relativeDir": relative_dir }),
+            serde_json::json!({ "sourceDir": source_dir, "relativeDir": relative_dir, "articleId": article_id }),
         )
         .await
         .map_err(|error| format!("保存到下载目录失败：{error}"))
 }
 
 #[cfg(target_os = "android")]
-pub async fn publish_tree(tree_uri: &str, source_dir: &str) -> Result<PublishedExport, String> {
+pub async fn publish_tree(
+    tree_uri: &str,
+    source_dir: &str,
+    article_id: Option<&str>,
+) -> Result<PublishedExport, String> {
     bridge::handle()?
         .run_mobile_plugin_async(
             "publishTree",
-            serde_json::json!({ "treeUri": tree_uri, "sourceDir": source_dir }),
+            serde_json::json!({ "treeUri": tree_uri, "sourceDir": source_dir, "articleId": article_id }),
         )
         .await
         .map_err(|error| format!("保存到所选目录失败：{error}"))
@@ -196,4 +203,28 @@ pub async fn open_document(uri: &str) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|error| format!("打开文件失败：{error}"))
+}
+
+#[cfg(target_os = "android")]
+pub async fn copy_saved_location(path: &str, uri: &str) -> Result<(), String> {
+    bridge::handle()?
+        .run_mobile_plugin_async::<serde_json::Value>(
+            "copySavedLocation",
+            serde_json::json!({"path":path,"uri":uri}),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("复制保存位置失败：{e}"))
+}
+
+#[cfg(target_os = "android")]
+pub async fn share_saved_article(article_id: &str, receipt_id: &str) -> Result<(), String> {
+    bridge::handle()?
+        .run_mobile_plugin_async::<serde_json::Value>(
+            "shareSavedArticle",
+            serde_json::json!({"articleId":article_id,"receiptId":receipt_id}),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("分享文章包失败：{e}"))
 }
