@@ -650,6 +650,9 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
             </div>
           )}
           <ReadingContextPanel detail={detail} onDetailChanged={model.applyDetail} />
+          {detail.parse_status !== 'ok' && detail.parse_error && (
+            <p className="reader-resume" role="status">{detail.parse_error}{detail.parse_status === 'failed' ? ' 链接已保留，可重新解析。' : ''}</p>
+          )}
           <div
               className="reader-paper"
               ref={paperRef}

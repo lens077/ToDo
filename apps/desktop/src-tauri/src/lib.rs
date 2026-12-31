@@ -1140,6 +1140,8 @@ pub fn run() {
             reading::reading_list,
             reading::reading_sync_now,
             reading::reading_sync_cancel,
+            reading::reading_network_settings,
+            reading::reading_save_network_settings,
             reading::reading_quick_add,
             reading::reading_retry_parse,
             reading::reading_resume_pending,

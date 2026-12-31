@@ -79,10 +79,10 @@ export function ReadingContextPanel({ detail, onDetailChanged }: ReadingContextP
     [detail.id, onDetailChanged],
   );
 
-  const refetch = React.useCallback(async () => {
+  const refetch = React.useCallback(async (route?: 'auto' | 'proxy') => {
     setBusy(true);
     try {
-      const refetched = await reading.refetch(detail.id);
+      const refetched = await reading.refetch(detail.id, route);
       onDetailChanged(refetched);
       setContext(refetched.context);
       setStatus('已重新解析（上下文与笔记保留）');
@@ -176,6 +176,9 @@ export function ReadingContextPanel({ detail, onDetailChanged }: ReadingContextP
           )}
           <button type="button" className="rctx__tool" disabled={busy} onClick={() => void refetch()}>
             重新解析
+          </button>
+          <button type="button" className="rctx__tool" disabled={busy} onClick={() => void refetch('proxy')}>
+            代理解析
           </button>
           {isXStatus && (
             <button
