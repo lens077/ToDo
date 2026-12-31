@@ -47,7 +47,9 @@ export function NoteFormatToolbar({ onAction, disabled = false, activeIds = [], 
       const isVertical = orientation === 'vertical' || (orientation === 'auto' && rect.width < 85);
       setVertical(isVertical);
       const size = isVertical ? Math.max(0, Math.min(rect.height, window.innerHeight - rect.top - 8)) : rect.width;
-      setCapacity(Math.max(0, Math.floor((size - 6) / 36) - 1));
+      const style = getComputedStyle(el);
+      const step = (parseFloat(style.getPropertyValue('--note-tool-size')) || 32) + (parseFloat(style.gap) || 0);
+      setCapacity(Math.max(0, Math.floor((size - 8 + (parseFloat(style.gap) || 0)) / step) - 1));
     };
     const observer = new ResizeObserver(recalc);
     observer.observe(el);

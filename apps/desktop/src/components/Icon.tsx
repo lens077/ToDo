@@ -33,7 +33,8 @@ export type IconName =
   | 'highlighter'
   | 'save'
   | 'copy'
-  | 'external';
+  | 'external'
+  | 'pen' | 'eraser' | 'undo' | 'redo' | 'hand' | 'more' | 'back';
 
 const paths: Record<IconName, React.ReactNode> = {
   grid: <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />,
@@ -166,6 +167,13 @@ const paths: Record<IconName, React.ReactNode> = {
       <path d="M19 15v4M17 17h4" />
     </>
   ),
+  pen: <><path d="m14 5 5 5M4 20l5-1L21 7l-5-5L4 15z"/></>,
+  eraser: <><path d="m7 20-5-5 11-11 8 8-8 8H7zM7 11l8 8M12 20h9"/></>,
+  undo: <path d="m9 14-5-5 5-5M4 9h10a6 6 0 0 1 6 6v3"/>,
+  redo: <path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0-6 6v3"/>,
+  hand: <path d="M8 13V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v6c0 5-3 8-7 8s-6-4-9-8a1.5 1.5 0 0 1 2-2l2 1Z"/>,
+  more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
+  back: <path d="m14 6-6 6 6 6"/>,
   download: <path d="M12 4v11M8 11l4 4 4-4M5 20h14" />,
   inbox: <><path d="M3 13V5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5V13"/><path d="M3 13h5l2 3h4l2-3h5v5.5A1.5 1.5 0 0 1 19.5 20h-15A1.5 1.5 0 0 1 3 18.5V13Z"/></>,
 };

@@ -1648,3 +1648,10 @@ r4基线568be66；独立Kotlin生产类 JVM probe 19断言、TS/build、Android 
 - 实际 Chromium 1280/768/390 三端（合成内容）：选择真实原生文字并转换二级标题、复制实际 Markdown、插入手写图片块、真实拖动绘制、返回编辑并直接继续输入、插入 PNG 块、保存后退出重开与重新编辑向量 3/3。原始五种尺寸 320/390/768/1280/1440 × 浅深及旧手写 11/11；四套方案、缩略索引 dock、启停排序默认、320–1440 工具栏无半截按钮 1/1；长画布平移绘制、拖动矩形橡皮、撤销、内层滚动与末笔 1/1。
 - 本机 Mac arm64 开发 app 编译、adhoc 严格验签成功；未安装、替换真实应用或读取实际数据。原生安卓 WebView/触控笔压力测试、跨端媒体同步、完整媒体导出和高级工具仍待后续验证/实施。本次非生产发版。
 - Android arm64 debug APK 亦实际构建完成；apksigner v2、单 ABI arm64-v8a、ZIP 压缩数据完整性均通过（当前源码 0.1.2/1003，未修改版本号）。未在用户设备安装；已装更高版本或不同签名时不得为测试而卸载用户应用。Rust Rich/legacy ink 各 3/3；原生 Tauri mock IPC + 冷重开、个人随记不走文章同步各 1/1；媒体/方案/笔迹及原文辅助测试共 11/11；typecheck、fmt、合同检查通过。
+
+## 2026-12-31 随记 Android USB 视觉复验
+
+- V2425A / Android 17，真实 WebView 360×800dp、1260×2800 物理像素。使用独立 debug applicationId `com.sumery.virgo.visualqa` 与正式应用并存，临时 Gradle 路径和生成文件已还原；正式包最后更新仍为 2026-12-29。
+- 真机发现深色正文 #121212 几乎与 #0f0d22 背景相融；修复 BlockSuite ThemeObserver 在设置主题之后才启动导致的初始浅色状态，实测编辑及阅读正文 #eaeaea，阅读无 contenteditable。统一手写底色、留出系统安全区。
+- 手机随记收起项目工具栏和重复标题，紧凑返回/标题/状态/更多，记录模式分段；格式工具按钮 44dp，自适应容量；手写主要工具单行图标，笔宽点和 px 可见，返回编辑固定右侧，笔宽调整和次要工具展开。真机初始工具条 691dp 滚动宽超出 346dp，最终 346/346，画布底部 757dp 未覆盖三键导航区。实际点按新建、文字输入与保存、复制操作、阅读、手指绘制、冷重开笔迹、切换笔/橡皮（3px/24px）及返回编辑已执行。
+- 最终 APK debug 构建安装成功；`notes-integrated.spec.ts` 与 `notes-r06-r07.spec.ts` 16/16、TypeScript、contract check 通过。Impeccable doctor 发现设计上下文陈旧；CDP detect 因手机 WebView endpoint 缺 browser-level websocket 不能扫描，已做源码探测及实际屏幕复核。真机为手机，未验证物理平板、压感笔或正式发行签名，未触碰真实文档数据。
