@@ -59,3 +59,17 @@ test('new handwriting opens directly and reopens same source',async({page})=>{
  await expect(page.getByRole('button',{name:'手写',exact:true})).toHaveAttribute('aria-pressed','true');await expect(page.getByLabel('随记手写页')).toBeVisible();await page.getByRole('button',{name:/随记列表/}).click();await page.getByRole('button',{name:/手写随记/}).click();
  await page.getByRole('button',{name:'编辑',exact:true}).click();await expect(page.locator('page-editor')).toContainText('手写随记');
 });
+
+test('短高横屏随记保留正文区域', async({page})=>{
+  await page.setViewportSize({width:800,height:360});
+  await page.goto('/');
+  await page.getByRole('navigation',{name:'主要视图'}).getByRole('button',{name:'随记',exact:true}).click();
+  await page.getByRole('button',{name:'新建随记'}).click();
+  await page.locator('#inline-capture-text').fill('Landscape notes');
+  await page.getByRole('button',{name:'存入随记',exact:true}).click();
+  await expect(page.locator('page-editor [contenteditable=true]').first()).toBeVisible();
+  await expect(page.locator('.command-bar')).toBeHidden();
+  const bounds=await page.locator('.bs-stage').boundingBox();
+  expect(bounds!.height).toBeGreaterThan(90);
+  expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(360);
+});

@@ -45,6 +45,21 @@ export function NoteWorkspace({id,initial,initialMode='write',readOnly=false,per
  React.useEffect(()=>inkEntry?attachNoteDraft(inkKey(id),inkEntry):undefined,[id,inkEntry]);
  React.useEffect(()=>registerNoteEditor(id,()=>apiRef.current?.dirty()??false),[id]);
  const onApi=React.useCallback((api:EditorApi|null)=>{if(api)editors.set(id,api);else editors.delete(id);},[id]);
+ // Android's WebView can pan the visual viewport instead of resizing the layout
+ // viewport for the IME. Keep the note controls in the actual visible window.
+ React.useEffect(()=>{
+  const viewport=window.visualViewport;if(!viewport)return;
+  const root=document.documentElement;
+  const clear=()=>{root.removeAttribute('data-note-ime');root.style.removeProperty('--note-ime-height');root.style.removeProperty('--note-ime-top');};
+  const update=()=>{
+   if(innerWidth>719||Math.abs(viewport.scale-1)>0.01||innerHeight-viewport.height<100){clear();return;}
+   root.style.setProperty('--note-ime-height',`${viewport.height}px`);
+   root.style.setProperty('--note-ime-top',`${viewport.offsetTop}px`);
+   root.setAttribute('data-note-ime','true');
+  };
+  viewport.addEventListener('resize',update);viewport.addEventListener('scroll',update);update();
+  return()=>{viewport.removeEventListener('resize',update);viewport.removeEventListener('scroll',update);clear();};
+ },[]);
  const [showActions,setShowActions]=React.useState(false);
  const [focus,setFocus]=React.useState(initialMode==='pen');
  const [mediaPending,setMediaPending]=React.useState(false);

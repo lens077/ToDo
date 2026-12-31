@@ -3189,7 +3189,7 @@
 
 .note-format.bs-ink-tools .bs-ink-options { display:none; }
 
-@media(max-width:719px) {
+@media(max-width:719px), (max-width:1000px) and (max-height:480px) and (orientation:landscape) {
   /* Notes are personal. The project quick-add row belongs to the project views. */
   .workspace:has(.capture-writing) > .command-bar,
   .capture-writing[data-detail=true] > .sub-view-head,
@@ -3223,7 +3223,7 @@
 
 .bs-mobile-back,.bs-note-actions-toggle,.bs-ink-tool svg,.bs-return-edit svg { display:none; }
 .bs-note-action-menu { display:flex; align-items:center; gap:6px; }
-@media(max-width:719px){
+@media(max-width:719px), (max-width:1000px) and (max-height:480px) and (orientation:landscape){
   .capture-writing__detail:has(.bs-mobile-back) > .capture-writing__back { display:none; }
   .app-shell:has(.capture-writing .note-workspace[data-focus=true]) { padding-bottom:env(safe-area-inset-bottom); }
   .note-workspace--bs .note-workspace__toolbar { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr) auto; padding:0 0 4px; gap:0 4px; }
@@ -3254,3 +3254,26 @@
 
 /* Apply the host palette at BlockSuite’s own theme boundary, rather than allowing a second canvas theme. */
 .bs-stage .affine-edgeless-viewport { --affine-background-primary-color:var(--bg); --affine-text-primary-color:var(--ink); }
+
+@media(max-width:719px) {
+  /* VisualViewport is the usable area above Android's edge-to-edge IME. */
+  :root[data-note-ime] .app-shell:has(.note-workspace--bs) {
+    height:var(--note-ime-height); max-height:var(--note-ime-height); min-height:0;
+    transform:translateY(var(--note-ime-top));
+  }
+  :root[data-note-ime] .app-shell:has(.note-workspace--bs) > .mobile-tab-bar,
+  :root[data-note-ime] .note-workspace--bs :is(.note-more,.note-delete) { display:none; }
+}
+
+@media(max-width:1000px) and (max-height:480px) and (orientation:landscape){
+  .app-shell:has(.capture-writing[data-detail=true][data-selected=true]) {
+    grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);
+    min-height:0; height:100dvh; max-height:100dvh; padding-bottom:env(safe-area-inset-bottom);
+  }
+  .app-shell:has(.capture-writing[data-detail=true][data-selected=true]) > :is(.sidebar,.mobile-tab-bar) { display:none; }
+  .app-shell:has(.capture-writing[data-detail=true][data-selected=true]) > .workspace { grid-column:1; grid-row:1; }
+  .note-workspace--bs .note-workspace__toolbar { grid-template-columns:44px minmax(0,1fr) auto auto; }
+  .note-workspace--bs .note-modes { grid-column:3; grid-row:1; width:auto; }
+  .note-workspace--bs .note-workspace__actions { grid-column:4; }
+  .note-workspace--bs :is(.note-more,.note-delete) { display:none; }
+}

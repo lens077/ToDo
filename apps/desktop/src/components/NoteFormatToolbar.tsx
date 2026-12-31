@@ -20,7 +20,7 @@ export function NoteFormatToolbar({ onAction, disabled = false, activeIds = [], 
   const [currentId, setCurrentId] = React.useState(store.currentId ?? store.defaultId);
   const [more, setMore] = React.useState(false);
   const [settings, setSettings] = React.useState(false);
-  const [position, setPosition] = React.useState({ left: 0, top: 0 });
+  const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
   const [capacity, setCapacity] = React.useState(5);
   const [vertical, setVertical] = React.useState(orientation === 'vertical');
   const [error, setError] = React.useState('');
@@ -141,7 +141,9 @@ export function NoteFormatToolbar({ onAction, disabled = false, activeIds = [], 
     if (!rect) return;
     const width = Math.min(260, window.innerWidth - 16);
     const height = Math.min(420, Math.max(100, window.innerHeight - 16));
-    setPosition({ left: Math.max(8, Math.min(vertical ? rect.right + 6 : rect.right - width, window.innerWidth - width - 8)), top: Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - height - 8)) });
+    const ime = document.documentElement.hasAttribute('data-note-ime'), vv = window.visualViewport;
+    const imeBottom = (vv?.offsetTop ?? 0) + (vv?.height ?? innerHeight);
+    setPosition({ left: Math.max(8, Math.min(vertical ? rect.right + 6 : rect.right - width, window.innerWidth - width - 8)), ...(ime ? {top:rect.bottom+5,maxHeight:Math.max(96,Math.min(height,imeBottom-rect.bottom-13))} : {top:Math.max(8,Math.min(rect.bottom+5,window.innerHeight-height-8))}) });
     setMore(v => !v);
   };
   const actionButton = (id: NoteToolId, menu = false) => {
