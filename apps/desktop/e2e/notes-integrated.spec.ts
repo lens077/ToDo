@@ -16,13 +16,26 @@ for(const v of [{width:320,height:760},{width:390,height:844},{width:768,height:
   await nav.getByRole('button',{name:'随记',exact:true}).click();await page.getByRole('button',{name:'新建随记'}).click();
   await page.locator('#inline-capture-text').fill(source);await page.getByRole('button',{name:'存入随记',exact:true}).click();
   await expect(page.locator('page-editor [contenteditable=true]').first()).toBeVisible();
-  await page.getByRole('button',{name:'全文复制',exact:true}).click();await expect.poll(()=>page.evaluate(()=>(window as any).syntheticClipboard)).toBe(source);
+  await expect(page.locator('.affine-page-viewport')).toHaveAttribute('data-theme',scheme);
+  if(v.width<720){
+   await expect(page.locator('.command-bar')).toBeHidden();
+   const more=await page.getByRole('button',{name:'更多格式'}).boundingBox();
+   expect(more!.width).toBeGreaterThanOrEqual(44);expect(more!.x+more!.width).toBeLessThanOrEqual(v.width);
+  }
+  if(await page.getByRole('button',{name:'更多随记操作',exact:true}).isVisible())await page.getByRole('button',{name:'更多随记操作',exact:true}).click();await page.getByRole('button',{name:'全文复制',exact:true}).click();await expect.poll(()=>page.evaluate(()=>(window as any).syntheticClipboard)).toBe(source);
   await page.screenshot({path:info.outputPath('01-edit.png')});
   await page.getByRole('button',{name:'阅读',exact:true}).click();await expect(page.locator('page-editor [contenteditable=true]')).toHaveCount(0);
   await expect(page.locator('page-editor')).toContainText('第300段');
   await page.screenshot({path:info.outputPath('02-read.png')});
   await page.getByRole('button',{name:'手写',exact:true}).click();const ink=page.getByLabel('随记手写页');await expect(ink).toBeVisible();
   await expect.poll(()=>inkState(page)).toEqual([]);
+  if(v.width<720){
+   const bar=page.locator('.bs-ink-tools');
+   expect(await bar.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true);
+   const back=await page.getByRole('button',{name:'返回编辑'}).boundingBox();
+   expect(back!.x).toBeGreaterThanOrEqual(0);expect(back!.x+back!.width).toBeLessThanOrEqual(v.width);
+   await page.getByRole('button',{name:'手写工具选项'}).click();await expect(bar.getByRole('slider')).toBeVisible();
+  }
   await page.screenshot({path:info.outputPath('03-ink.png')});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   if(v.width===1280&&scheme==='light'){
@@ -35,7 +48,7 @@ for(const v of [{width:320,height:760},{width:390,height:844},{width:768,height:
    await expect.poll(async()=>(await inkState(page)).length).toBe(2);
    await page.getByRole('button',{name:'撤销',exact:true}).click();await expect.poll(async()=>(await inkState(page)).length).toBe(1);
    await page.getByRole('button',{name:'重做',exact:true}).click();await expect.poll(async()=>(await inkState(page)).length).toBe(2);
-   await page.getByRole('button',{name:'退出专注',exact:true}).click();await nav.getByRole('button',{name:'收件箱',exact:true}).click();await nav.getByRole('button',{name:'随记',exact:true}).click();await page.getByRole('button',{name:/Virgo 编辑引擎对照/}).first().click();await page.locator('page-editor').waitFor();await page.getByRole('button',{name:'手写',exact:true}).click();await expect.poll(async()=>(await inkState(page)).length).toBe(2);
+   if(await page.getByRole('button',{name:'更多随记操作',exact:true}).isVisible())await page.getByRole('button',{name:'更多随记操作',exact:true}).click();await page.getByRole('button',{name:'退出专注',exact:true}).click();await nav.getByRole('button',{name:'收件箱',exact:true}).click();await nav.getByRole('button',{name:'随记',exact:true}).click();await page.getByRole('button',{name:/Virgo 编辑引擎对照/}).first().click();await page.locator('page-editor').waitFor();await page.getByRole('button',{name:'手写',exact:true}).click();await expect.poll(async()=>(await inkState(page)).length).toBe(2);
   }
  });
  }
@@ -45,4 +58,18 @@ test('new handwriting opens directly and reopens same source',async({page})=>{
  await page.getByRole('navigation',{name:'主要视图'}).getByRole('button',{name:'随记',exact:true}).click();await page.getByRole('button',{name:'新建手写',exact:true}).click();
  await expect(page.getByRole('button',{name:'手写',exact:true})).toHaveAttribute('aria-pressed','true');await expect(page.getByLabel('随记手写页')).toBeVisible();await page.getByRole('button',{name:/随记列表/}).click();await page.getByRole('button',{name:/手写随记/}).click();
  await page.getByRole('button',{name:'编辑',exact:true}).click();await expect(page.locator('page-editor')).toContainText('手写随记');
+});
+
+test('短高横屏随记保留正文区域', async({page})=>{
+  await page.setViewportSize({width:800,height:360});
+  await page.goto('/');
+  await page.getByRole('navigation',{name:'主要视图'}).getByRole('button',{name:'随记',exact:true}).click();
+  await page.getByRole('button',{name:'新建随记'}).click();
+  await page.locator('#inline-capture-text').fill('Landscape notes');
+  await page.getByRole('button',{name:'存入随记',exact:true}).click();
+  await expect(page.locator('page-editor [contenteditable=true]').first()).toBeVisible();
+  await expect(page.locator('.command-bar')).toBeHidden();
+  const bounds=await page.locator('.bs-stage').boundingBox();
+  expect(bounds!.height).toBeGreaterThan(90);
+  expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(360);
 });

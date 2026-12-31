@@ -1,11 +1,12 @@
 import * as React from 'react';
 import {createPortal} from 'react-dom';
+import {Icon} from './Icon';
 import {NoteFormatToolbar} from './NoteFormatToolbar';
 import type {NoteToolId} from '../lib/noteToolPlans';
 import {createEmptyDoc, PageEditor,EdgelessEditor} from '@blocksuite/presets';
 import {effects as presetEffects} from '@blocksuite/presets/effects';
 import {effects as blockEffects} from '@blocksuite/blocks/effects';
-import {MarkdownAdapter} from '@blocksuite/blocks';
+import {MarkdownAdapter,getThemeObserver} from '@blocksuite/blocks';
 import {Job,type Doc} from '@blocksuite/store';
 import {GfxControllerIdentifier} from '@blocksuite/block-std/gfx';
 import '@toeverything/theme/style.css';
@@ -166,6 +167,7 @@ export function BlockSuiteNote(props:Props){
   queue();
  };
  const supportedIds:NoteToolId[]=['h1','h2','h3','bold','italic','underline','strike','inline-code','bullets','numbered','task','quote','code','divider','link','image','ink','undo','redo'];
+ const [showInkOptions,setShowInkOptions]=React.useState(false);
  const [tool,setTool]=React.useState<'pen'|'highlight'|'eraser'|'pan'>('pen');
  const [width,setWidth]=React.useState(3.2),[highlightWidth,setHighlightWidth]=React.useState(13),[size,setSize]=React.useState(24);
  const [touch,setTouch]=React.useState(false),[zoom,setZoom]=React.useState(1);
@@ -240,6 +242,8 @@ export function BlockSuiteNote(props:Props){
  React.useEffect(()=>{
   let stopped=false,subscription:{dispose:()=>void}|undefined;refs.current.disposed=false;
   const media=matchMedia('(prefers-color-scheme: dark)');
+  // Register BlockSuite’s observer before the first theme mutation; it does not read the initial attribute.
+  getThemeObserver();
   const theme=()=>{document.documentElement.dataset.theme=media.matches?'dark':'light';};theme();media.addEventListener('change',theme);
   void(async()=>{
    const rich=latest.current.richSource?readRich(latest.current.richSource,latest.current.source):null;
@@ -336,14 +340,15 @@ export function BlockSuiteNote(props:Props){
  <input style={{display:"none"}} type="file" ref={imageInput} accept="image/png,image/jpeg,image/webp,image/gif" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;void(async()=>{const b=new Blob([f],{type:f.type});const image=await createImageBitmap(b);try{await insertImage(b,image.width,image.height);}finally{image.close();}})().catch(e=>latest.current.onIssue(String(e.message)));}}/>
  {failed?<p role="alert">{failed}</p>:null}
  {props.mode==='write'&&ready&&(dock?createPortal(<NoteFormatToolbar onAction={nativeAction} disabled={props.readOnly} orientation="vertical" supportedIds={supportedIds} activeIds={activeFormats}/>,dock):<div className="bs-format-slot"><NoteFormatToolbar onAction={nativeAction} disabled={props.readOnly} orientation="auto" supportedIds={supportedIds} activeIds={activeFormats}/></div>)}
- {props.mode==='pen'&&<div className="note-format bs-ink-tools">
- {(['pen','highlight','eraser','pan'] as const).map((t,i)=><button type="button" key={t} aria-pressed={tool===t} disabled={props.readOnly} onClick={()=>setTool(t)}>{['笔','荧光笔','橡皮','平移'][i]}</button>)}
+ {props.mode==='pen'&&<div className="note-format bs-ink-tools" data-options={showInkOptions}>
+ {(['pen','highlight','eraser','pan'] as const).map((t,i)=><button type="button" key={t} aria-pressed={tool===t} disabled={props.readOnly} onClick={()=>setTool(t)} aria-label={['笔','荧光笔','橡皮','平移'][i]} title={['笔','荧光笔','橡皮','平移'][i]} className="bs-ink-tool"><Icon name={(['pen','highlighter','eraser','hand'] as const)[i]}/><span>{['笔','荧光笔','橡皮','平移'][i]}</span></button>)}
+ <button type="button" className="bs-ink-options" aria-label="手写工具选项" aria-expanded={showInkOptions} onClick={()=>setShowInkOptions(open=>!open)} title="笔宽与画布选项"><i className={tool==='eraser'?'bs-size-square':'bs-size-dot'} style={{width:Math.min(20,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width),height:Math.min(20,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width)}}/><span>{Math.round(tool==='eraser'?size:tool==='highlight'?highlightWidth:width)}px</span></button>
  <label className="bs-size">{tool==='eraser'?'橡皮':tool==='highlight'?'笔宽':'笔宽'} <input aria-label={tool==='eraser'?'橡皮尺寸':'笔宽'} type="range" min={tool==='eraser'?8:1} max={tool==='eraser'?80:32} step={1} value={tool==='eraser'?size:tool==='highlight'?highlightWidth:width} onChange={e=>{const n=+e.target.value;tool==='eraser'?setSize(n):tool==='highlight'?setHighlightWidth(n):setWidth(n);}}/><span>{Math.round(tool==='eraser'?size:tool==='highlight'?highlightWidth:width)}px</span><i className={tool==='eraser'?'bs-size-square':'bs-size-dot'} style={{width:Math.min(30,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width),height:Math.min(30,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width),background:tool==='highlight'?highlight:undefined}}/></label>
  <button type="button" disabled={!history.length||props.readOnly} onClick={()=>{const next=history.at(-1)!;if(applyInk(next)){setRedo(r=>[...r,clone(strokes.current)]);setHistory(h=>h.slice(0,-1));paint(next);}}}>撤销</button>
  <button type="button" disabled={!redo.length||props.readOnly} onClick={()=>{const next=redo.at(-1)!;if(applyInk(next)){setHistory(h=>[...h,clone(strokes.current)]);setRedo(r=>r.slice(0,-1));paint(next);}}}>重做</button>
  <button type="button" aria-pressed={touch} onClick={()=>setTouch(t=>!t)}>手指绘制：{touch?'开':'关'}</button>
  <button type="button" aria-label="缩小" onClick={()=>changeZoom(-.15)}>−</button><span>{Math.round(zoom*100)}%</span><button type="button" aria-label="放大" onClick={()=>changeZoom(.15)}>＋</button>
- <button type="button" className="bs-return-edit" onClick={()=>props.onModeChange('write')}>返回编辑</button>
+ <button type="button" className="bs-return-edit" aria-label="返回编辑" onClick={()=>props.onModeChange('write')}><Icon name="pen"/><span>返回编辑</span></button>
  </div>}
  <div className="bs-stage-frame"><div className="bs-stage" ref={stage} onInput={queue} onPaste={e=>{if(props.mode==='write'){const plain=e.clipboardData.getData('text/plain');if(plain){e.preventDefault();document.execCommand('insertText',false,plain);queue();}}}}/>
  {props.mode==='pen'&&ready&&<div ref={overlay} className="bs-ink-input" aria-label="随记手写页" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={cancel} onLostPointerCapture={cancel}/>}

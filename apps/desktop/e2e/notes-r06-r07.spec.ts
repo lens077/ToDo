@@ -18,7 +18,7 @@ for(const width of [1280,768,390])test('真实格式与正文块 '+width,async({
  await open(page,width);
  const paragraph=page.locator('affine-paragraph').filter({hasText:'First paragraph'}).first();await paragraph.locator('[data-v-text]').click();await paragraph.locator('[data-v-text]').evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);const s=getSelection()!;s.removeAllRanges();s.addRange(r);});await page.waitForTimeout(250);
  await action(page,'二级标题');await expect.poll(async()=>(await model(page))[0].type).toBe('h2');
- await page.getByRole('button',{name:'全文复制',exact:true}).click();await expect.poll(()=>page.evaluate(()=>(window as any).syntheticClipboard)).toContain('## First paragraph');
+ if(await page.getByRole('button',{name:'更多随记操作',exact:true}).isVisible())await page.getByRole('button',{name:'更多随记操作',exact:true}).click();await page.getByRole('button',{name:'全文复制',exact:true}).click();await expect.poll(()=>page.evaluate(()=>(window as any).syntheticClipboard)).toContain('## First paragraph');
  await page.screenshot({path:test.info().outputPath('format.png')});
  await page.locator('affine-paragraph').filter({hasText:'Second paragraph'}).first().click();
  await action(page,'插入手写块');
@@ -31,7 +31,7 @@ for(const width of [1280,768,390])test('真实格式与正文块 '+width,async({
  await expect.poll(()=>page.locator('page-editor').evaluate((el:any)=>{const p=el.std.selection.find('text');const id=getSelection()?.anchorNode?.parentElement?.closest('[data-block-id]')?.getAttribute('data-block-id');return Boolean(p&&id===p.from.blockId&&el.doc.getBlockById(id)?.text?.length===0&&document.activeElement?.matches('[contenteditable=true]'));})).toBe(true);
  await page.keyboard.type('After ink');
  await expect.poll(async()=>(await model(page)).some((m:any)=>m.text==='After ink')).toBe(true);
- await page.getByRole('button',{name:'全文复制',exact:true}).click();
+ if(await page.getByRole('button',{name:'更多随记操作',exact:true}).isVisible())await page.getByRole('button',{name:'更多随记操作',exact:true}).click();await page.getByRole('button',{name:'全文复制',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).syntheticClipboard)).toContain('After ink');
  const markdown=await page.evaluate(()=>(window as any).syntheticClipboard as string);
  expect(markdown.indexOf('Second paragraph')).toBeLessThan(markdown.indexOf('assets/'));expect(markdown.indexOf('assets/')).toBeLessThan(markdown.indexOf('After ink'));
@@ -40,7 +40,7 @@ for(const width of [1280,768,390])test('真实格式与正文块 '+width,async({
  const png=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=120;c.height=60;const ctx=c.getContext('2d')!;ctx.fillStyle='#a33';ctx.fillRect(0,0,120,60);return c.toDataURL().split(',')[1];}),'base64');
  const chooser=page.waitForEvent('filechooser');await action(page,'图片');await (await chooser).setFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
  await expect.poll(async()=>(await model(page)).filter((m:any)=>m.flavour==='affine:image').length).toBe(2);
- await page.getByRole('button',{name:'保存',exact:true}).click();
+ if(await page.getByRole('button',{name:'更多随记操作',exact:true}).isVisible())await page.getByRole('button',{name:'更多随记操作',exact:true}).click();await page.getByRole('button',{name:'保存',exact:true}).click();
  const nav=page.getByRole('navigation',{name:width>=720?'主要视图':'底部导航'});
  await nav.getByRole('button',{name:'收件箱',exact:true}).click();
  await nav.getByRole('button',{name:'随记',exact:true}).click();
