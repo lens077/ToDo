@@ -32,3 +32,28 @@ test('deleting default transfers default and final plan is protected', () => {
   const original = value;
   assert.equal(removeNoteToolPlan(value, value.defaultId), original);
 });
+
+test('R07 reorder affects only enabled slots; original customized v1 order preserved', async () => {
+  const {moveEnabledNoteTool}= await import('./noteToolPlans.ts');
+  assert.deepEqual(moveEnabledNoteTool(['h2','underline','bold','italic'],['h2','bold','italic'],'italic',0),['italic','underline','h2','bold']);
+  const initial=createNoteToolPlans();
+  assert.deepEqual(initial.plans[0].enabled,['h2','h3','bold','italic','bullets','task','quote','link','code','ink','image','undo','redo']);
+  initial.plans[0].name='我的方案';
+  initial.plans[0].enabled=['bold','italic'];
+  const restored=parseNoteToolPlans(JSON.stringify(initial));
+  assert.equal(restored.plans[0].name,'我的方案');
+  assert.deepEqual(restored.plans[0].enabled,['bold','italic']);
+});
+
+test('untouched legacy recommendation is upgraded, modified legacy order is not overwritten',()=>{
+  const enabled=['h2','bold','italic','bullets','task','quote','link','image','ink','undo','redo','h1','h3','code','divider','numbered','inline-code','underline','strike','table'];
+  const v1={id:'recommended',name:'推荐',enabled,order:[...enabled]};
+  const old={version:1,defaultId:'recommended',currentId:'recommended',plans:[v1]};
+  const upgraded=parseNoteToolPlans(JSON.stringify(old));
+  assert.equal(upgraded.plans[0].name,'推荐方案');
+  assert.deepEqual(upgraded.plans[0].enabled,createNoteToolPlans().plans[0].enabled);
+  const custom={...v1,order:[...v1.order].reverse()};
+  const unchanged=parseNoteToolPlans(JSON.stringify({...old,plans:[custom]}));
+  assert.equal(unchanged.plans[0].name,'推荐');
+  assert.deepEqual(unchanged.plans[0].order.slice(0,20),custom.order);
+});

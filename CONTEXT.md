@@ -42,6 +42,8 @@ _Avoid_: Daily task list, separate inbox
 
 ## Progress
 
+- 2027-01-01（随记 R07.1 设计还原补正，候选）：以用户确认的 R07「编辑功能与方案」交互稿为准，替换实际旧窄单列配置为方案/分类功能库/启用顺序、实时预览与显式保存机制；维持原 BlockSuite 操作与本机方案存储；不接入未经验证的候选功能。当前任务 a2cmrf 仍待用户实际验收。实证见 docs/verification-log.md，未安装或发布。
+
 - 2026-12-31（随记 R06.6/R07.1 应用候选、未发版）：独立入口、BlockSuite 富文档、本机手写/图片混排、折叠快捷索引及四套编辑工具方案已落地并用合成内容验证。保留单一 ReadingStore与无损 CAS。真实平板验收、跨端媒体同步和后续高级工具未完成。证据见 docs/verification-log.md；M1 a2cmrf 待正式验收。
 
 进度只在这里做摘要；逐条任务见 `TODO.md`，逐阶段验证证据见 `docs/verification-log.md`。换机/交接入口见 `docs/handoff-2026-11-18.md`。

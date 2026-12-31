@@ -3180,7 +3180,7 @@
 .bs-note{position:relative}
 .bs-format-slot{margin-bottom:6px}
 .bs-return-edit{margin-left:auto}
-@media(min-width:1180px){.bs-format-slot{position:absolute;left:8px;top:8px;bottom:8px;width:42px;z-index:10;margin:0}}
+@media(min-width:720px) and (min-height:481px){.bs-format-slot{position:absolute;left:8px;top:8px;bottom:8px;width:42px;z-index:10;margin:0}.bs-note:has(> .bs-format-slot)>.bs-stage-frame{margin-left:52px}}
 [data-note-format-dock] .note-format-toolbar.vertical{width:34px;padding:0;border:0;gap:3px;background:transparent}
 .bs-stage affine-image[data-virgo-ink-block]{display:block;position:relative}
 .bs-stage affine-image[data-virgo-ink-block] .affine-image-container{max-height:min(480px,60dvh);overflow-y:auto}
