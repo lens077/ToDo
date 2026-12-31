@@ -25,17 +25,9 @@ SYNC_NAMESPACE ?= todo
 # virgo-auth 所在命名空间：sync-secret 从它的 Pod 派生令牌公钥。
 AUTH_NAMESPACE ?= virgo
 
-# Trae 部署平台（预览/分享用）：CLI 由 Trae 的 deployment 插件提供，
-# 只在 Trae 会话的终端里带凭据与会话上下文，会话外的 shell 会被预检拦下。
-TRAE_CLI ?= $(lastword $(sort $(wildcard $(HOME)/.trae-cn/plugins/trae-remote-official/deployment/*/skills/deployment/scripts/trae-deploy)))
-TRAE_SITE_NAME ?= Virgo 官网
-TRAE_SITE_ID ?=
-TRAE_ACCESS ?= public
-TRAE_APP_TAGS ?= 123,289
-
 .PHONY: help install dev icon check check-quick hooks build bundle-macos package-macos package-macos-signed \
         comm-build build-mac-arm64 build-win-x64 build-linux-x64 build-android \
-        site-build pages-deploy pages-deploy-eo site-image k8s-deploy argo-apply site-deploy trae-deploy \
+        site-build pages-deploy pages-deploy-eo site-image k8s-deploy argo-apply site-deploy \
         site-release site-release-check site-release-gate site-release-build site-release-push \
         site-release-write site-release-mirror site-release-pages \
         sponsor-image sponsor-k8s-deploy sponsor-argo-apply \
@@ -68,7 +60,6 @@ help: ## List available build and packaging targets
 	  'make pages-deploy-eo      EdgeOne Pages（virgo-site，官方下载链接指向的边缘）' \
 	  'make k8s-deploy           virgo.apikv.com（k1 集群，立即 helm 部署）' \
 	  'make argo-apply           注册 ArgoCD Application（GitOps）' \
-	  'make trae-deploy          发布到 Trae 部署平台（含权限预检，需在 Trae 会话终端运行）' \
 	  '' \
 	  '发布产物（决策⑦）：' \
 	  'make release-stage        构建产物 staged 进 web/public/dl/releases/$(VERSION)' \
@@ -377,11 +368,3 @@ bucket-push: ## 冷备：产物推到对象存储桶（手动执行，复用 Sco
 	 cd "$(SCORPIUS_DIR)/server" && set -a && . "$(COSPUT_ENV)" && set +a && \
 	 go run ./cmd/cosput -prefix "$(BUCKET_PREFIX)" "$$files"/*; \
 	 echo "已推送 $(BUCKET_PREFIX)/（桶保持私有，冷备用途）"
-
-# Trae 部署平台（预览/分享）：把 web/dist 发成可访问站点。首次运行新建
-# 「$(TRAE_SITE_NAME)」，之后按站点名复用（也可 TRAE_SITE_ID=<id> 指定）。
-# 发布前先跑 CLI 的 check 预检权限与运行时上下文；站点上已有进行中的部署时只提示，
-# 不会并发创建。CLI 只在 Trae 会话的终端里可用，会话外的 shell 会在预检处失败。
-trae-deploy: site-build ## Publish the landing site to the Trae deployment platform
-	@TRAE_DEPLOY="$(TRAE_CLI)" TRAE_SITE_NAME="$(TRAE_SITE_NAME)" TRAE_SITE_ID="$(TRAE_SITE_ID)" \
-	  TRAE_ACCESS="$(TRAE_ACCESS)" TRAE_APP_TAGS="$(TRAE_APP_TAGS)" ./scripts/deploy-site-trae.sh
