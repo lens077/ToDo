@@ -205,6 +205,8 @@ pub struct ReadingExportResult {
     /// 包裹目录：正文文件与 `img/` 都在这里面（2026-11-19 起，导出不再散落）。
     pub dir: String,
     pub images: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_warning: Option<String>,
 }
 
 /// 「另存为」命名：目录与文件名共用的前后缀。前后缀由调用方从设置解析而来
@@ -342,9 +344,9 @@ pub struct ReadingNetworkSettings {
 impl Default for ReadingNetworkSettings {
     fn default() -> Self {
         Self {
-            timeout_secs: 30,
+            timeout_secs: 10,
             proxy_on_timeout: false,
-            proxy_url: String::new(),
+            proxy_url: "http://127.0.0.1:7890".into(),
         }
     }
 }
@@ -381,6 +383,31 @@ impl ReadingNetworkSettings {
     }
 }
 
+/// Per-operation route choice. Auto preserves the configured direct/timeout
+/// policy; Proxy is an explicit user request and must never fall back to direct.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingNetworkRoute {
+    #[default]
+    Auto,
+    Proxy,
+}
+impl ReadingNetworkRoute {
+    fn stored(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Proxy => "proxy",
+        }
+    }
+    fn from_stored(value: &str) -> Self {
+        if value == "proxy" {
+            Self::Proxy
+        } else {
+            Self::Auto
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ReadingStore {
     root: PathBuf,
@@ -411,11 +438,33 @@ impl ReadingStore {
     }
 
     pub fn network_settings(&self) -> ReadingNetworkSettings {
-        fs::read(self.root.join("network-settings.json"))
+        let Some(raw) = fs::read(self.root.join("network-settings.json"))
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<ReadingNetworkSettings>(&bytes).ok())
-            .and_then(|settings| settings.validated().ok())
-            .unwrap_or_default()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        else {
+            return ReadingNetworkSettings::default();
+        };
+        let had_address = raw.get("proxy_url").is_some();
+        let Ok(mut settings) = serde_json::from_value::<ReadingNetworkSettings>(raw) else {
+            return ReadingNetworkSettings::default();
+        };
+        // Older partial records never implicitly acquire a working fallback
+        // merely because the new default address is now a real value.
+        if !had_address {
+            settings.proxy_on_timeout = false;
+        }
+        if !(1..=120).contains(&settings.timeout_secs) {
+            settings.timeout_secs = ReadingNetworkSettings::default().timeout_secs;
+        }
+        // Keep valid timeout choices even if an old/corrupt URL can't be used.
+        // Invalid stored addresses fail closed rather than switching to localhost.
+        match settings.clone().validated() {
+            Ok(valid) => valid,
+            Err(_) => {
+                settings.proxy_url.clear();
+                settings
+            }
+        }
     }
 
     pub fn save_network_settings(
@@ -514,6 +563,7 @@ impl ReadingStore {
                 ("parse_attempts", "INTEGER NOT NULL DEFAULT 0"),
                 // 到期时间（epoch ms）；NULL 表示没有安排自动重试。
                 ("parse_retry_at", "INTEGER"),
+                ("parse_route", "TEXT NOT NULL DEFAULT 'auto'"),
                 // 统一收件箱（A′）：kind 区分文章与随记；updated_at 供随记编辑
                 // 冲突裁决（LWW）。老库经 ALTER 补列，存量行默认为文章。
                 ("kind", "TEXT NOT NULL DEFAULT 'article'"),
@@ -573,12 +623,22 @@ impl ReadingStore {
     /// Fetches, extracts, localizes images, and stores the article. Adding a
     /// URL that is already saved returns the existing record untouched.
     pub fn add(&self, url: &str) -> Result<ReadingArticleDetail> {
+        self.add_with_route(url, ReadingNetworkRoute::Auto)
+    }
+
+    pub fn add_with_route(
+        &self,
+        url: &str,
+        route: ReadingNetworkRoute,
+    ) -> Result<ReadingArticleDetail> {
         let url = normalize_url(url)?;
         if let Some(existing) = self.find_by_url(&url)? {
             return self.get(&existing);
         }
-        let (fetched, deadline) = fetch_page_with_settings(&url, &self.network_settings())?;
-        self.add_fetched_until(&url, fetched, Some(deadline))
+        let settings = self.network_settings();
+        let (fetched, network) =
+            fetch_page_on_route(&url, &settings, settings.budget(), route, || {})?;
+        self.add_fetched_until(&url, fetched, Some(network.deadline), Some(&network))
     }
 
     /// Imports the HTML currently visible in a browser. This is the escape
@@ -607,6 +667,7 @@ impl ReadingStore {
             url,
             fetched,
             Some(Instant::now() + self.network_settings().budget()),
+            None,
         )
     }
 
@@ -615,21 +676,22 @@ impl ReadingStore {
         url: &str,
         fetched: FetchedPage,
         deadline: Option<Instant>,
+        network: Option<&PageNetwork>,
     ) -> Result<ReadingArticleDetail> {
         let extracted = extract(&fetched, url)?;
         let id = new_id();
         let image_dir = self.image_dir(&id);
-        let localized = localize_images_until(
+        let localized = localize_images_on_route(
             &extracted.content_html,
             url,
             &image_dir,
             &self.image_proxy,
             deadline,
+            network,
         );
-        let cover_file = extracted
-            .cover_url
-            .as_deref()
-            .and_then(|cover| localize_cover(cover, url, &image_dir, &self.image_proxy, deadline));
+        let cover_file = extracted.cover_url.as_deref().and_then(|cover| {
+            localize_cover(cover, url, &image_dir, &self.image_proxy, deadline, network)
+        });
         let now = now_ms();
         let connection = self.connect()?;
         connection.execute(
@@ -838,16 +900,37 @@ impl ReadingStore {
     /// 收藏优先：先以 `pending` 入列，返回毫秒级；正文由调用方在后台线程抓取，
     /// 成功后用 `refetch` 写入正文，失败则 `mark_failed`。保存链接本身不该等网络。
     pub fn add_pending(&self, url: &str) -> Result<ReadingArticleDetail> {
+        self.add_pending_with_route(url, ReadingNetworkRoute::Auto)
+    }
+    pub fn add_pending_with_route(
+        &self,
+        url: &str,
+        route: ReadingNetworkRoute,
+    ) -> Result<ReadingArticleDetail> {
         let url = normalize_url(url)?;
         if let Some(existing) = self.find_by_url(&url)? {
-            return self.get(&existing);
+            let detail = self.get(&existing)?;
+            if route == ReadingNetworkRoute::Proxy {
+                if detail.article.parse_status == "pending"
+                    && self.queued_route(&existing)? != route
+                {
+                    return Err(Error::ReadingFetch(
+                        "这篇文章正在直连解析，请等待结束后选择代理解析。".into(),
+                    ));
+                }
+                if detail.article.parse_status == "failed" {
+                    self.mark_pending_with_route(&existing, Some(route))?;
+                    return self.get(&existing);
+                }
+            }
+            return Ok(detail);
         }
         let id = new_id();
         let connection = self.connect()?;
         connection.execute(
-            "INSERT INTO articles (id, url, title, content_html, added_at, parse_status)
-             VALUES (?1, ?2, ?3, '', ?4, 'pending')",
-            params![id, url, host_of(&url), now_ms()],
+            "INSERT INTO articles (id, url, title, content_html, added_at, parse_status, parse_route)
+             VALUES (?1, ?2, ?3, '', ?4, 'pending', ?5)",
+            params![id, url, host_of(&url), now_ms(), route.stored()],
         )?;
         drop(connection);
         self.get(&id)
@@ -888,12 +971,19 @@ impl ReadingStore {
     /// Puts a record back into the queue for a manual retry: the attempt count
     /// is reset, so a person asking again gets the full automatic budget.
     pub fn mark_pending(&self, id: &str) -> Result<()> {
+        self.mark_pending_with_route(id, None)
+    }
+    pub fn mark_pending_with_route(
+        &self,
+        id: &str,
+        route: Option<ReadingNetworkRoute>,
+    ) -> Result<()> {
         let connection = self.connect()?;
         let changed = connection.execute(
             "UPDATE articles SET parse_status = 'pending', parse_error = '',
-                    parse_attempts = 0, parse_retry_at = NULL
+                    parse_attempts = 0, parse_retry_at = NULL, parse_route = COALESCE(?2, parse_route)
              WHERE id = ?1",
-            params![id],
+            params![id, route.map(ReadingNetworkRoute::stored)],
         )?;
         if changed == 0 {
             return Err(Error::ReadingArticleNotFound(id.to_string()));
@@ -967,9 +1057,27 @@ impl ReadingStore {
         Ok(())
     }
 
+    pub fn queued_route(&self, id: &str) -> Result<ReadingNetworkRoute> {
+        let value: String = self.connect()?.query_row(
+            "SELECT parse_route FROM articles WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(ReadingNetworkRoute::from_stored(&value))
+    }
+
     pub fn refetch_with_proxy_notice(
         &self,
         id: &str,
+        on_proxy: impl FnOnce(),
+    ) -> Result<ReadingArticleDetail> {
+        self.refetch_with_route(id, self.queued_route(id)?, on_proxy)
+    }
+
+    pub fn refetch_with_route(
+        &self,
+        id: &str,
+        route: ReadingNetworkRoute,
         on_proxy: impl FnOnce(),
     ) -> Result<ReadingArticleDetail> {
         let url = {
@@ -984,9 +1092,9 @@ impl ReadingStore {
                 .ok_or_else(|| Error::ReadingArticleNotFound(id.to_string()))?
         };
         let settings = self.network_settings();
-        let (fetched, deadline) =
-            fetch_page_with_budget_observed(&url, &settings, settings.budget(), on_proxy)?;
-        self.replace_content_until(id, &fetched, Some(deadline))
+        let (fetched, network) =
+            fetch_page_on_route(&url, &settings, settings.budget(), route, on_proxy)?;
+        self.replace_content_until(id, &fetched, Some(network.deadline), Some(&network))
     }
 
     /// Applies fetched content to an existing record (shared by `refetch` and
@@ -1002,6 +1110,7 @@ impl ReadingStore {
             id,
             fetched,
             Some(Instant::now() + self.network_settings().budget()),
+            None,
         )
     }
 
@@ -1010,6 +1119,7 @@ impl ReadingStore {
         id: &str,
         fetched: &FetchedPage,
         deadline: Option<Instant>,
+        network: Option<&PageNetwork>,
     ) -> Result<ReadingArticleDetail> {
         let url = {
             let connection = self.connect()?;
@@ -1024,17 +1134,24 @@ impl ReadingStore {
         };
         let extracted = extract(fetched, &url)?;
         let image_dir = self.image_dir(id);
-        let localized = localize_images_until(
+        let localized = localize_images_on_route(
             &extracted.content_html,
             &url,
             &image_dir,
             &self.image_proxy,
             deadline,
+            network,
         );
-        let cover_file = extracted
-            .cover_url
-            .as_deref()
-            .and_then(|cover| localize_cover(cover, &url, &image_dir, &self.image_proxy, deadline));
+        let cover_file = extracted.cover_url.as_deref().and_then(|cover| {
+            localize_cover(
+                cover,
+                &url,
+                &image_dir,
+                &self.image_proxy,
+                deadline,
+                network,
+            )
+        });
         let connection = self.connect()?;
         connection.execute(
             "UPDATE articles SET title = ?2, site_name = ?3, excerpt = ?4, byline = ?5, cover_file = ?6,
@@ -1549,7 +1666,21 @@ type: reading
         dir: &Path,
         naming: &ReadingExportNaming,
     ) -> Result<ReadingExportResult> {
+        self.export_article_with_route(id, format, dir, naming, ReadingNetworkRoute::Auto)
+    }
+
+    pub fn export_article_with_route(
+        &self,
+        id: &str,
+        format: ReadingExportFormat,
+        dir: &Path,
+        naming: &ReadingExportNaming,
+        route: ReadingNetworkRoute,
+    ) -> Result<ReadingExportResult> {
         let detail = self.get(id)?;
+        // Select the user's HTTP route before writing anything. Explicit
+        // proxy with a cleared address fails visibly rather than using direct.
+        let mut network = ExportNetwork::new(self.network_settings(), route)?;
         fs::create_dir_all(dir).map_err(|source| Error::Io {
             path: dir.to_path_buf(),
             source,
@@ -1578,6 +1709,7 @@ type: reading
             &self.image_dir(id),
             &img_dir,
             &detail.article.url,
+            &mut network,
         );
         let (path, body) = match format {
             ReadingExportFormat::Html => (
@@ -1597,6 +1729,7 @@ type: reading
             path: path.to_string_lossy().into_owned(),
             dir: wrapper.to_string_lossy().into_owned(),
             images,
+            network_warning: network.warning,
         })
     }
 
@@ -2366,10 +2499,70 @@ fn fetch_page_with_budget_observed(
     budget: Duration,
     on_proxy: impl FnOnce(),
 ) -> Result<(FetchedPage, Instant)> {
+    fetch_page_on_route(url, settings, budget, ReadingNetworkRoute::Auto, on_proxy)
+        .map(|(page, network)| (page, network.deadline))
+}
+
+struct PageNetwork {
+    client: reqwest::blocking::Client,
+    deadline: Instant,
+    via_proxy: bool,
+}
+
+fn proxy_unconfigured() -> Error {
+    Error::ReadingFetch("尚未配置代理地址，请在设置 → 文章解析中填写地址并启动代理。".into())
+}
+
+fn page_network(
+    settings: &ReadingNetworkSettings,
+    budget: Duration,
+    via_proxy: bool,
+) -> Result<PageNetwork> {
+    if via_proxy && settings.proxy_url.trim().is_empty() {
+        return Err(proxy_unconfigured());
+    }
     let deadline = Instant::now() + budget;
-    let direct = page_client(None);
-    match direct.and_then(|client| fetch_page_once(url, &client, deadline)) {
-        Ok(page) => Ok((page, deadline)),
+    let client = page_client(via_proxy.then_some(settings.proxy_url.trim())).map_err(|_| {
+        Error::ReadingFetch(if via_proxy {
+            "代理客户端创建失败".into()
+        } else {
+            "无法创建网络客户端".into()
+        })
+    })?;
+    Ok(PageNetwork {
+        client,
+        deadline,
+        via_proxy,
+    })
+}
+
+fn proxy_page_error(failure: PageFailure) -> Error {
+    match failure {
+        PageFailure::Timeout => {
+            Error::ReadingFetch("代理解析超时，请确认代理已启动且地址正确。".into())
+        }
+        PageFailure::Other(message) => Error::ReadingFetch(format!(
+            "代理解析失败：{message}。请检查代理是否已启动、地址是否正确。"
+        )),
+    }
+}
+
+fn fetch_page_on_route(
+    url: &str,
+    settings: &ReadingNetworkSettings,
+    budget: Duration,
+    route: ReadingNetworkRoute,
+    on_proxy: impl FnOnce(),
+) -> Result<(FetchedPage, PageNetwork)> {
+    if route == ReadingNetworkRoute::Proxy {
+        let network = page_network(settings, budget, true)?;
+        let page =
+            fetch_page_once(url, &network.client, network.deadline).map_err(proxy_page_error)?;
+        return Ok((page, network));
+    }
+    let direct = page_network(settings, budget, false)?;
+    match fetch_page_once(url, &direct.client, direct.deadline) {
+        Ok(page) => Ok((page, direct)),
         Err(PageFailure::Other(message)) => Err(Error::ReadingFetch(message)),
         Err(PageFailure::Timeout) => {
             let label = format!("直连解析超时（{} 秒）", settings.timeout_secs);
@@ -2384,18 +2577,11 @@ fn fetch_page_with_budget_observed(
                 )));
             }
             on_proxy();
-            let deadline = Instant::now() + budget;
-            match page_client(Some(settings.proxy_url.trim()))
-                .and_then(|client| fetch_page_once(url, &client, deadline))
-            {
-                Ok(page) => Ok((page, deadline)),
-                Err(PageFailure::Timeout) => Err(Error::ReadingFetch(format!(
-                    "{label}；代理解析也超时。请确认代理已启动且地址正确。"
-                ))),
-                Err(PageFailure::Other(message)) => Err(Error::ReadingFetch(format!(
-                    "{label}；代理解析失败：{message}。请检查代理是否已启动、地址是否正确。"
-                ))),
-            }
+            let proxy = page_network(settings, budget, true)?;
+            let page = fetch_page_once(url, &proxy.client, proxy.deadline).map_err(|failure| {
+                Error::ReadingFetch(format!("{label}；{}", proxy_page_error(failure)))
+            })?;
+            Ok((page, proxy))
         }
     }
 }
@@ -4065,23 +4251,143 @@ const MIN_EXPORT_STEM_BUDGET: usize = 8;
 /// 把 HTML 与 Markdown 里的图片引用统一落地到 `img_dir`：本地 `images/<file>`
 /// 直接从 `image_dir` 复制；本地化失败时残留的远程 http(s) URL 尽力下载，
 /// 失败保留原 URL。返回处理后的正文、Markdown 与保存的图片数。
+struct ExportNetwork {
+    settings: ReadingNetworkSettings,
+    route: ReadingNetworkRoute,
+    attempt: PageNetwork,
+    warning: Option<String>,
+    proxy_unreachable: bool,
+}
+
+impl ExportNetwork {
+    fn new(settings: ReadingNetworkSettings, route: ReadingNetworkRoute) -> Result<Self> {
+        let attempt = page_network(
+            &settings,
+            settings.budget(),
+            route == ReadingNetworkRoute::Proxy,
+        )?;
+        Ok(Self {
+            settings,
+            route,
+            attempt,
+            warning: None,
+            proxy_unreachable: false,
+        })
+    }
+    fn original_image(
+        &mut self,
+        url: &str,
+        referer: &str,
+        dir: &Path,
+        stem: &str,
+    ) -> Option<String> {
+        if self.proxy_unreachable {
+            return None;
+        }
+        match fetch_export_image(&self.attempt, url, referer, dir, stem) {
+            Ok(file) => return Some(file),
+            Err(PageFailure::Timeout)
+                if self.route == ReadingNetworkRoute::Auto
+                    && !self.attempt.via_proxy
+                    && self.settings.proxy_on_timeout
+                    && !self.settings.proxy_url.trim().is_empty() =>
+            {
+                match page_network(&self.settings, self.settings.budget(), true) {
+                    Ok(network) => self.attempt = network,
+                    Err(error) => {
+                        self.warning = Some(error.to_string());
+                        self.proxy_unreachable = true;
+                        return None;
+                    }
+                }
+                // One switch for the entire export; subsequent resources keep
+                // the same proxy and deadline. Never retry direct.
+                match fetch_export_image(&self.attempt, url, referer, dir, stem) {
+                    Ok(file) => return Some(file),
+                    Err(error) => self.record_proxy_failure(error),
+                }
+            }
+            Err(error) if self.attempt.via_proxy => self.record_proxy_failure(error),
+            Err(PageFailure::Timeout) => {
+                self.warning =
+                    Some("补下载图片超时，已保留原链接；可在文章解析设置中开启代理重试。".into())
+            }
+            Err(_) => {
+                self.warning
+                    .get_or_insert_with(|| "部分图片未下载，已保留原链接。".into());
+            }
+        };
+        None
+    }
+    fn record_proxy_failure(&mut self, error: PageFailure) {
+        self.proxy_unreachable = matches!(&error, PageFailure::Timeout)
+            || matches!(&error, PageFailure::Other(message) if message == "图片连接失败");
+        self.warning = Some(proxy_page_error(error).to_string());
+    }
+}
+
+fn fetch_export_image(
+    network: &PageNetwork,
+    url: &str,
+    referer: &str,
+    dir: &Path,
+    stem: &str,
+) -> std::result::Result<String, PageFailure> {
+    let timeout = remaining(network.deadline).ok_or(PageFailure::Timeout)?;
+    let classify = |error: reqwest::Error| {
+        if error.is_timeout() {
+            PageFailure::Timeout
+        } else {
+            PageFailure::Other("图片连接失败".into())
+        }
+    };
+    let response = network
+        .client
+        .get(url)
+        .timeout(timeout)
+        .header("Referer", referer)
+        .header(
+            "Accept",
+            "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        )
+        .send()
+        .map_err(classify)?;
+    if !response.status().is_success() {
+        return Err(PageFailure::Other(format!(
+            "图片 HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    let content_type = image_content_type(&response);
+    let bytes = response.bytes().map_err(classify)?;
+    save_image_bytes(&bytes, &content_type, dir, stem)
+        .ok_or_else(|| PageFailure::Other("图片格式无效或保存失败".into()))
+}
+
 fn export_with_local_images(
     html: &str,
     markdown: Option<&str>,
     image_dir: &Path,
     img_dir: &Path,
     page_url: &str,
+    network: &mut ExportNetwork,
 ) -> (String, Option<String>, u32) {
     let mut mapping: HashMap<String, String> = HashMap::new();
+    let mut attempted: HashSet<String> = HashSet::new();
     let mut next_index = 1u32;
-    let client = http_client().ok();
     let mut resolve = |source: &str| {
+        if let Some(existing) = mapping.get(source) {
+            return Some(existing.clone());
+        }
+        if !attempted.insert(source.to_string()) {
+            return None;
+        }
         resolve_export_image(
             source,
             image_dir,
             img_dir,
             page_url,
-            client.as_ref(),
+            network,
             &mut mapping,
             &mut next_index,
         )
@@ -4135,7 +4441,7 @@ fn resolve_export_image(
     image_dir: &Path,
     img_dir: &Path,
     page_url: &str,
-    client: Option<&reqwest::blocking::Client>,
+    network: &mut ExportNetwork,
     mapping: &mut HashMap<String, String>,
     next_index: &mut u32,
 ) -> Option<String> {
@@ -4155,18 +4461,10 @@ fn resolve_export_image(
         if !(source.starts_with("http://") || source.starts_with("https://")) {
             return None;
         }
-        let client = client?;
+        let absolute = absolute_url(page_url, source)?;
         let stem = next_index.to_string();
         *next_index += 1;
-        // 导出时的残留远程图同样要能过代理：否则导出目录里的 X 图仍是空。
-        download_image(
-            client,
-            source,
-            page_url,
-            img_dir,
-            &stem,
-            &ImageProxyConfig::default(),
-        )?
+        network.original_image(&absolute, page_url, img_dir, &stem)?
     };
     let reference = format!("img/{file}");
     mapping.insert(source.to_string(), reference.clone());
@@ -4353,13 +4651,31 @@ fn localize_images_until(
     proxy: &ImageProxyConfig,
     deadline: Option<Instant>,
 ) -> String {
+    localize_images_on_route(content_html, page_url, image_dir, proxy, deadline, None)
+}
+
+fn localize_images_on_route(
+    content_html: &str,
+    page_url: &str,
+    image_dir: &Path,
+    proxy: &ImageProxyConfig,
+    deadline: Option<Instant>,
+    network: Option<&PageNetwork>,
+) -> String {
     let Ok(pattern) = Regex::new(r#"(?i)<img\b[^>]*?\bsrc\s*=\s*"([^"]*)""#) else {
         return content_html.to_string();
     };
-    let client = match image_client() {
-        Ok(client) => client,
-        Err(_) => return content_html.to_string(),
+    let fallback_client;
+    let client = if let Some(network) = network {
+        &network.client
+    } else {
+        fallback_client = match image_client() {
+            Ok(client) => client,
+            Err(_) => return content_html.to_string(),
+        };
+        &fallback_client
     };
+    let allow_image_fallback = !network.is_some_and(|network| network.via_proxy);
     let mut seen: HashSet<String> = HashSet::new();
     let mut downloads: Vec<(String, String)> = Vec::new();
     for captures in pattern.captures_iter(content_html) {
@@ -4377,14 +4693,15 @@ fn localize_images_until(
             continue;
         };
         let index = downloads.len() + 1;
-        if let Some(file) = download_image_until(
-            &client,
+        if let Some(file) = download_image_with_policy(
+            client,
             &absolute,
             page_url,
             image_dir,
             &format!("{index}"),
             proxy,
             deadline,
+            allow_image_fallback,
         ) {
             downloads.push((source, format!("images/{file}")));
         }
@@ -4402,14 +4719,28 @@ fn localize_cover(
     image_dir: &Path,
     proxy: &ImageProxyConfig,
     deadline: Option<Instant>,
+    network: Option<&PageNetwork>,
 ) -> Option<String> {
     if deadline.is_some_and(|d| remaining(d).is_none()) {
         return None;
     }
-    let client = image_client().ok()?;
+    let fallback_client;
+    let client = if let Some(network) = network {
+        &network.client
+    } else {
+        fallback_client = image_client().ok()?;
+        &fallback_client
+    };
     let absolute = absolute_url(page_url, cover_url)?;
-    download_image_until(
-        &client, &absolute, page_url, image_dir, "cover", proxy, deadline,
+    download_image_with_policy(
+        client,
+        &absolute,
+        page_url,
+        image_dir,
+        "cover",
+        proxy,
+        deadline,
+        !network.is_some_and(|network| network.via_proxy),
     )
 }
 
@@ -4548,6 +4879,7 @@ fn download_remote_images(
 /// 必然落到代理回退，不让单张图片把整篇解析拖到 30 秒。
 fn image_client() -> Result<reqwest::blocking::Client> {
     crate::http_client_builder()
+        .no_proxy()
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -4611,6 +4943,7 @@ fn image_proxy_url(url: &str) -> Option<String> {
 /// URL——宁可缺图，不把图片地址交给第三方，也不让正文变空。
 ///
 /// 代理抓未缓存的图时上游偶发 5xx：对同一地址重试，命中一次就能把图存下来。
+#[cfg(test)]
 fn download_image(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -4622,6 +4955,7 @@ fn download_image(
     download_image_until(client, url, referer, image_dir, stem, proxy, None)
 }
 
+#[cfg(test)]
 fn download_image_until(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -4631,6 +4965,19 @@ fn download_image_until(
     proxy: &ImageProxyConfig,
     deadline: Option<Instant>,
 ) -> Option<String> {
+    download_image_with_policy(client, url, referer, image_dir, stem, proxy, deadline, true)
+}
+
+fn download_image_with_policy(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    referer: &str,
+    image_dir: &Path,
+    stem: &str,
+    proxy: &ImageProxyConfig,
+    deadline: Option<Instant>,
+    allow_image_fallback: bool,
+) -> Option<String> {
     let fetch = |target: &str| -> Option<reqwest::blocking::Response> {
         let mut request = client.get(target).header("Referer", referer).header(
             "Accept",
@@ -4639,7 +4986,7 @@ fn download_image_until(
         if let Some(deadline) = deadline {
             request = request.timeout(remaining(deadline)?.min(Duration::from_secs(10)));
         }
-        if proxy.is_enabled() && target.starts_with(proxy.base.trim()) {
+        if allow_image_fallback && proxy.is_enabled() && target.starts_with(proxy.base.trim()) {
             for (name, value) in proxy_headers(proxy, target) {
                 request = request.header(name, value);
             }
@@ -4652,8 +4999,16 @@ fn download_image_until(
     // 依次尝试：直连 → 自建代理 → weserv；第一个成功的胜出。
     let candidates = [
         url.to_string(),
-        image_proxy_url_with_base(url, proxy.base.trim()).unwrap_or_default(),
-        image_proxy_url(url).unwrap_or_default(),
+        if allow_image_fallback {
+            image_proxy_url_with_base(url, proxy.base.trim()).unwrap_or_default()
+        } else {
+            String::new()
+        },
+        if allow_image_fallback {
+            image_proxy_url(url).unwrap_or_default()
+        } else {
+            String::new()
+        },
     ];
     let mut response = None;
     for (index, candidate) in candidates.iter().enumerate() {
@@ -4682,7 +5037,13 @@ fn download_image_until(
         }
     }
     let response = response?;
-    let content_type = response
+    let content_type = image_content_type(&response);
+    let bytes = response.bytes().ok()?;
+    save_image_bytes(&bytes, &content_type, image_dir, stem)
+}
+
+fn image_content_type(response: &reqwest::blocking::Response) -> String {
+    response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -4694,12 +5055,19 @@ fn download_image_until(
                 .trim()
                 .to_ascii_lowercase()
         })
-        .unwrap_or_default();
-    let bytes = response.bytes().ok()?;
+        .unwrap_or_default()
+}
+
+fn save_image_bytes(
+    bytes: &[u8],
+    content_type: &str,
+    image_dir: &Path,
+    stem: &str,
+) -> Option<String> {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return None;
     }
-    let extension = match content_type.as_str() {
+    let extension = match content_type {
         "image/jpeg" | "image/jpg" => "jpg",
         "image/png" => "png",
         "image/gif" => "gif",
@@ -4707,11 +5075,11 @@ fn download_image_until(
         "image/svg+xml" => "svg",
         "image/avif" => "avif",
         "image/bmp" => "bmp",
-        _ => sniff_extension(&bytes)?,
+        _ => sniff_extension(bytes)?,
     };
     fs::create_dir_all(image_dir).ok()?;
     let file = format!("{stem}.{extension}");
-    fs::write(image_dir.join(&file), &bytes).ok()?;
+    fs::write(image_dir.join(&file), bytes).ok()?;
     Some(file)
 }
 
@@ -4816,6 +5184,245 @@ mod reading_network_tests {
     }
 
     #[test]
+    fn new_defaults_preserve_saved_timeout_and_explicit_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path());
+        let settings = store.network_settings();
+        assert_eq!(settings.timeout_secs, 10);
+        assert_eq!(settings.proxy_url, "http://127.0.0.1:7890");
+        assert!(!settings.proxy_on_timeout);
+        fs::write(
+            dir.path().join("network-settings.json"),
+            r#"{"timeout_secs":5,"proxy_on_timeout":true}"#,
+        )
+        .unwrap();
+        let partial = store.network_settings();
+        assert_eq!(partial.timeout_secs, 5);
+        assert_eq!(partial.proxy_url, "http://127.0.0.1:7890");
+        assert!(!partial.proxy_on_timeout);
+        let cleared = ReadingNetworkSettings {
+            timeout_secs: 5,
+            proxy_on_timeout: true,
+            proxy_url: String::new(),
+        };
+        store.save_network_settings(cleared.clone()).unwrap();
+        assert_eq!(ReadingStore::new(dir.path()).network_settings(), cleared);
+        let custom = ReadingNetworkSettings {
+            proxy_url: "http://custom.invalid:1234".into(),
+            ..cleared
+        };
+        store.save_network_settings(custom.clone()).unwrap();
+        assert_eq!(ReadingStore::new(dir.path()).network_settings(), custom);
+    }
+
+    #[test]
+    fn explicit_proxy_never_contacts_direct_origin_even_when_failing() {
+        let direct = TcpListener::bind("127.0.0.1:0").unwrap();
+        direct.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", direct.local_addr().unwrap());
+        let (proxy, handle) = listener(Duration::ZERO, OK);
+        let mut settings = ReadingNetworkSettings {
+            proxy_url: proxy,
+            proxy_on_timeout: false,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let (_, attempt) = fetch_page_on_route(
+            &origin,
+            &settings,
+            Duration::from_secs(1),
+            ReadingNetworkRoute::Proxy,
+            || panic!("not fallback"),
+        )
+        .unwrap();
+        assert!(attempt.via_proxy);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(handle.join().unwrap().contains(&format!("GET {origin}/")));
+        let (proxy, failure) = listener(Duration::ZERO, UNAVAILABLE);
+        settings.proxy_url = proxy;
+        let error = fetch_page_on_route(
+            &origin,
+            &settings,
+            Duration::from_secs(1),
+            ReadingNetworkRoute::Proxy,
+            || {},
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("代理解析失败"));
+        failure.join().unwrap();
+        settings.proxy_url.clear();
+        assert!(fetch_page_on_route(
+            &origin,
+            &settings,
+            Duration::from_secs(1),
+            ReadingNetworkRoute::Proxy,
+            || {}
+        )
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("尚未配置代理地址"));
+        assert_eq!(
+            direct.accept().err().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn pending_route_survives_retry_and_store_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path());
+        let article = store
+            .add_pending_with_route("https://fixture.invalid/page", ReadingNetworkRoute::Proxy)
+            .unwrap()
+            .article;
+        let reopened = ReadingStore::new(dir.path());
+        assert_eq!(
+            reopened.queued_route(&article.id).unwrap(),
+            ReadingNetworkRoute::Proxy
+        );
+        reopened
+            .mark_failed(&article.id, "synthetic failure")
+            .unwrap();
+        reopened.mark_retrying(&article.id).unwrap();
+        assert_eq!(
+            reopened.queued_route(&article.id).unwrap(),
+            ReadingNetworkRoute::Proxy
+        );
+        reopened
+            .mark_pending_with_route(&article.id, Some(ReadingNetworkRoute::Auto))
+            .unwrap();
+        assert_eq!(
+            reopened.queued_route(&article.id).unwrap(),
+            ReadingNetworkRoute::Auto
+        );
+    }
+
+    fn image_proxy_fixture() -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut requests = Vec::new();
+            while Instant::now() < deadline && requests.len() < 3 {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(1)))
+                            .unwrap();
+                        let mut bytes = [0u8; 8192];
+                        let n = stream.read(&mut bytes).unwrap_or(0);
+                        let text = String::from_utf8_lossy(&bytes[..n]).to_string();
+                        let line = text.lines().next().unwrap_or("").to_string();
+                        if line.contains("/article") {
+                            let page = format!(
+                                r#"<html><head><title>Fixture article</title></head><body><article><h1>Fixture article</h1><p>{}</p><img src="http://assets.invalid/image.png"></article></body></html>"#,
+                                "A synthetic paragraph for article extraction. ".repeat(20)
+                            );
+                            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", page.len(), page);
+                            let _ = stream.write_all(reply.as_bytes());
+                        } else {
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n");
+                        }
+                        requests.push(line);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            requests
+        });
+        (address, handle)
+    }
+
+    #[test]
+    fn export_proxy_failure_preserves_warning_and_never_uses_direct() {
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/image.png", origin.local_addr().unwrap());
+        let (proxy, seen) = listener(Duration::ZERO, UNAVAILABLE);
+        let settings = ReadingNetworkSettings {
+            timeout_secs: 1,
+            proxy_on_timeout: false,
+            proxy_url: proxy,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let mut export = ExportNetwork::new(settings, ReadingNetworkRoute::Proxy).unwrap();
+        assert!(export
+            .original_image(&url, &url, temp.path(), "image")
+            .is_none());
+        assert!(export.warning.is_some());
+        assert!(seen.join().unwrap().contains(&format!("GET {url} ")));
+        assert_eq!(
+            origin.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn real_proxy_carries_article_and_export_missing_images() {
+        let (proxy, requests) = image_proxy_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path());
+        store
+            .save_network_settings(ReadingNetworkSettings {
+                proxy_url: proxy,
+                timeout_secs: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        let fetched = store
+            .add_with_route("http://article.invalid/article", ReadingNetworkRoute::Proxy)
+            .unwrap();
+        assert!(
+            fetched.content_html.contains("images/"),
+            "{}",
+            fetched.content_html
+        );
+        // Construct a saved article with a still-remote image without making
+        // any request during setup. The real export must fetch it via proxy.
+        let source = "http://article.invalid/second";
+        let page = FetchedPage {
+            html: format!(
+                r#"<html><head><title>Second</title></head><body><article><p>{}</p><img src="http://assets.invalid/export.png"></article></body></html>"#,
+                "Synthetic saved article body. ".repeat(20)
+            ),
+            final_url: source.into(),
+        };
+        let saved = store
+            .add_fetched_until(source, page, Some(Instant::now()), None)
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let exported = store
+            .export_article_with_route(
+                &saved.article.id,
+                ReadingExportFormat::Html,
+                out.path(),
+                &ReadingExportNaming::default(),
+                ReadingNetworkRoute::Proxy,
+            )
+            .unwrap();
+        assert_eq!(exported.images, 1);
+        assert!(exported.network_warning.is_none());
+        let actual = requests.join().unwrap();
+        assert!(actual
+            .iter()
+            .any(|line| line.contains("GET http://article.invalid/article")));
+        assert!(actual
+            .iter()
+            .any(|line| line.contains("GET http://assets.invalid/image.png")));
+        assert!(actual
+            .iter()
+            .any(|line| line.contains("GET http://assets.invalid/export.png")));
+        assert_eq!(actual.len(), 3);
+    }
+
+    #[test]
     fn direct_timeout_uses_configured_proxy_once() {
         let (origin, origin_thread) = listener(Duration::from_millis(250), OK);
         let (proxy, proxy_thread) = listener(Duration::ZERO, OK);
@@ -4848,6 +5455,7 @@ mod reading_network_tests {
             let (origin, thread) = listener(Duration::from_millis(220), OK);
             let settings = ReadingNetworkSettings {
                 proxy_on_timeout: enabled,
+                proxy_url: String::new(),
                 ..Default::default()
             };
             let start = Instant::now();

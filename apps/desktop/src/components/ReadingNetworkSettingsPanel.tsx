@@ -2,7 +2,7 @@ import * as React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 type Settings = { timeout_secs: number; proxy_on_timeout: boolean; proxy_url: string };
-const defaults: Settings = { timeout_secs: 30, proxy_on_timeout: false, proxy_url: '' };
+const defaults: Settings = { timeout_secs: 10, proxy_on_timeout: false, proxy_url: 'http://127.0.0.1:7890' };
 const demoKey = 'todo.reading-network-preview.v1';
 const native = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -21,7 +21,7 @@ function validate(settings: Settings): string | null {
 
 export function ReadingNetworkSettingsPanel() {
   const [settings, setSettings] = React.useState<Settings>(defaults);
-  const [seconds, setSeconds] = React.useState('30');
+  const [seconds, setSeconds] = React.useState('10');
   const [busy, setBusy] = React.useState(true);
   const [ready, setReady] = React.useState(false);
   const [notice, setNotice] = React.useState('');
@@ -31,8 +31,9 @@ export function ReadingNetworkSettingsPanel() {
     let mounted = true;
     const load = async () => {
       try {
+        const stored = native() ? null : JSON.parse(localStorage.getItem(demoKey) ?? '{}');
         const loaded = native() ? await invoke<Settings>('reading_network_settings') :
-          { ...defaults, ...JSON.parse(localStorage.getItem(demoKey) ?? '{}') } as Settings;
+          { ...defaults, ...stored, ...(!Object.prototype.hasOwnProperty.call(stored ?? {}, 'proxy_url') ? { proxy_on_timeout: false } : {}) } as Settings;
         if (!mounted) return;
         const value = validate(loaded) ? defaults : loaded;
         setSettings(value); setSeconds(String(value.timeout_secs)); setReady(true);
@@ -70,7 +71,7 @@ export function ReadingNetworkSettingsPanel() {
           <label className="settings-row">
             <span className="settings-row__copy">
               <strong>直连超时后使用代理</strong>
-              <span>优先使用本机网络。超时后仅重试一次，代理尝试使用相同超时；正文成功后，不等待超时的图片。</span>
+              <span>直连超时后只重试一次；每次使用上述超时。</span>
             </span>
             <span className="switch">
               <input type="checkbox" role="switch" aria-label="直连超时后使用代理"
@@ -79,14 +80,17 @@ export function ReadingNetworkSettingsPanel() {
               <span className="switch__track" aria-hidden="true" />
             </span>
           </label>
-          {settings.proxy_on_timeout && (
-            <label>
-              <span>本机 HTTP 代理</span>
-              <input type="url" value={settings.proxy_url} placeholder="http://127.0.0.1:7890"
+          <label>
+            <span>本机 HTTP 代理</span>
+            <span className="reading-proxy-input">
+              <input type="url" aria-label="本机 HTTP 代理" value={settings.proxy_url} placeholder="请输入 HTTP(S) 地址及端口"
                 disabled={!ready || busy} onChange={event => setSettings(old => ({ ...old, proxy_url: event.target.value }))} />
-              <span className="settings-export-affixes__note">请先启动你自己的代理。未填地址时不会自动转发；此设置不属于图片代理 Pro。</span>
-            </label>
-          )}
+              <button type="button" aria-label="清空代理地址" className="reading-proxy-clear"
+                disabled={!ready || busy || !settings.proxy_url}
+                onClick={() => setSettings(old => ({ ...old, proxy_url: '' }))}>×</button>
+            </span>
+            <span className="settings-export-affixes__note">127.0.0.1 指当前设备。请先启动自己的代理；清空并保存后，不再转发。</span>
+          </label>
           <button type="button" className="line-action" onClick={() => void save()} disabled={!ready || busy}>
             {busy && ready ? '保存中…' : '保存解析设置'}
           </button>

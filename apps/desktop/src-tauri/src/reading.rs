@@ -6,12 +6,13 @@
 use crate::sync;
 use crate::workspace::WorkspaceState;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::{Condvar, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 use todo_core::Capture;
 use todo_core::{
     ReadingAnnotation, ReadingAnnotationInput, ReadingArticle, ReadingArticleDetail,
-    ReadingExportFormat, ReadingNetworkSettings, ReadingStore, WechatLinkMeta,
+    ReadingExportFormat, ReadingNetworkRoute, ReadingNetworkSettings, ReadingStore, WechatLinkMeta,
 };
 
 /// `TODO_READING_STORE` overrides the global directory so tests and the
@@ -105,6 +106,7 @@ pub fn reading_list(state: State<'_, ReadingState>) -> Result<Vec<ReadingArticle
 const MAX_PARSE_WORKERS: usize = 3;
 
 static PARSE_GATE: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+static ACTIVE_PARSES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 fn parse_gate() -> &'static (Mutex<usize>, Condvar) {
     PARSE_GATE.get_or_init(|| (Mutex::new(0), Condvar::new()))
@@ -146,10 +148,23 @@ pub struct ParsedEvent {
 /// Fetches the body off the UI thread and reports the outcome. The row is
 /// already in the library, so a failure only flips its badge — the link stays.
 fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
+    let active = ACTIVE_PARSES.get_or_init(|| Mutex::new(HashSet::new()));
+    if !active
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(id.clone())
+    {
+        return;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         acquire_slot();
         // Restarted or queued records must not retain a stale proxy hint.
-        let _ = store.set_pending_parse_hint(&id, "");
+        let hint = if store.queued_route(&id).ok() == Some(ReadingNetworkRoute::Proxy) {
+            "正在通过本机代理解析…"
+        } else {
+            ""
+        };
+        let _ = store.set_pending_parse_hint(&id, hint);
         let payload = match store.refetch_with_proxy_notice(&id, || {
             let hint = "直连超时，正在通过本机代理重试…";
             let _ = store.set_pending_parse_hint(&id, hint);
@@ -179,6 +194,10 @@ fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
             }
         };
         release_slot();
+        active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id);
         let _ = app.emit("reading://parsed", payload);
     });
 }
@@ -302,9 +321,12 @@ pub fn reading_quick_add(
     url: String,
     image_proxy_base: Option<String>,
     image_proxy_token: Option<String>,
+    route: Option<ReadingNetworkRoute>,
 ) -> Result<ReadingArticle, String> {
     let store = state.store_with_proxy(image_proxy_base, image_proxy_token, auth.inner())?;
-    let detail = store.add_pending(&url).map_err(|error| error.to_string())?;
+    let detail = store
+        .add_pending_with_route(&url, route.unwrap_or_default())
+        .map_err(|error| error.to_string())?;
     if detail.article.parse_status == "pending" {
         spawn_parse(app, store, detail.article.id.clone());
     }
@@ -320,9 +342,12 @@ pub fn reading_retry_parse(
     id: String,
     image_proxy_base: Option<String>,
     image_proxy_token: Option<String>,
+    route: Option<ReadingNetworkRoute>,
 ) -> Result<ReadingArticle, String> {
     let store = state.store_with_proxy(image_proxy_base, image_proxy_token, auth.inner())?;
-    store.mark_pending(&id).map_err(|error| error.to_string())?;
+    store
+        .mark_pending_with_route(&id, route)
+        .map_err(|error| error.to_string())?;
     let article = store.get(&id).map_err(|error| error.to_string())?.article;
     spawn_parse(app, store, id);
     Ok(article)
@@ -378,12 +403,15 @@ pub async fn reading_add(
     url: String,
     image_proxy_base: Option<String>,
     image_proxy_token: Option<String>,
+    route: Option<ReadingNetworkRoute>,
 ) -> Result<ReadingArticleDetail, String> {
     let store = state.store_with_proxy(image_proxy_base, image_proxy_token, auth.inner())?;
-    tauri::async_runtime::spawn_blocking(move || store.add(&url))
-        .await
-        .map_err(|error| format!("抓取任务中断：{error}"))?
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        store.add_with_route(&url, route.unwrap_or_default())
+    })
+    .await
+    .map_err(|error| format!("抓取任务中断：{error}"))?
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -536,12 +564,16 @@ pub fn reading_update_context(
 pub async fn reading_refetch(
     state: State<'_, ReadingState>,
     id: String,
+    route: Option<ReadingNetworkRoute>,
 ) -> Result<ReadingArticleDetail, String> {
     let store = state.store()?;
-    tauri::async_runtime::spawn_blocking(move || store.refetch(&id))
-        .await
-        .map_err(|error| format!("重新解析任务中断：{error}"))?
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || match route {
+        Some(route) => store.refetch_with_route(&id, route, || {}),
+        None => store.refetch(&id),
+    })
+    .await
+    .map_err(|error| format!("重新解析任务中断：{error}"))?
+    .map_err(|error| error.to_string())
 }
 
 /// Expands an X（推特）串文 on demand: fetches the whole thread and merges the
@@ -657,6 +689,7 @@ pub async fn reading_export_article(
     dir: String,
     prefix: Option<String>,
     suffix: Option<String>,
+    route: Option<ReadingNetworkRoute>,
 ) -> Result<todo_core::ReadingExportResult, String> {
     if dir.trim().is_empty() {
         return Err("保存目录为空".to_string());
@@ -667,10 +700,12 @@ pub async fn reading_export_article(
         prefix: prefix.unwrap_or_default(),
         suffix: suffix.unwrap_or_default(),
     };
-    tauri::async_runtime::spawn_blocking(move || store.export_article(&id, format, &dir, &naming))
-        .await
-        .map_err(|error| format!("另存为任务中断：{error}"))?
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        store.export_article_with_route(&id, format, &dir, &naming, route.unwrap_or_default())
+    })
+    .await
+    .map_err(|error| format!("另存为任务中断：{error}"))?
+    .map_err(|error| error.to_string())
 }
 
 /// Android 另存为：不弹 Tauri 目录选择器。Kotlin 侧先让用户选「下载目录」或
@@ -681,6 +716,7 @@ pub struct MobileExportResult {
     pub path: String,
     pub dir: String,
     pub images: u32,
+    pub network_warning: Option<String>,
     pub uri: Option<String>,
 }
 
@@ -706,6 +742,7 @@ pub async fn reading_export_article_mobile(
     format: ReadingExportFormat,
     prefix: Option<String>,
     suffix: Option<String>,
+    route: Option<ReadingNetworkRoute>,
 ) -> Result<MobileExportResult, String> {
     let target = crate::uri::choose_export_target()
         .await?
@@ -719,7 +756,13 @@ pub async fn reading_export_article_mobile(
     let export_dir = staging.join("bundle");
     let outcome = async {
         let exported = tauri::async_runtime::spawn_blocking(move || {
-            store.export_article(&id, format, &export_dir, &naming)
+            store.export_article_with_route(
+                &id,
+                format,
+                &export_dir,
+                &naming,
+                route.unwrap_or_default(),
+            )
         })
         .await
         .map_err(|error| format!("另存为任务中断：{error}"))?
@@ -736,6 +779,7 @@ pub async fn reading_export_article_mobile(
             path: published.path,
             dir: published.dir,
             images: exported.images,
+            network_warning: exported.network_warning,
             uri: published.uri,
         })
     }
@@ -752,6 +796,7 @@ pub async fn reading_export_article_mobile(
     _format: ReadingExportFormat,
     _prefix: Option<String>,
     _suffix: Option<String>,
+    _route: Option<ReadingNetworkRoute>,
 ) -> Result<MobileExportResult, String> {
     Err("另存到手机下载目录只在 Android 上可用".to_string())
 }

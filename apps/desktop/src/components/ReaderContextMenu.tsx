@@ -4,13 +4,13 @@
  */
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import type { ReadingExportFormat } from '../lib/reading';
+import type { ReadingExportFormat, ReadingNetworkRoute } from '../lib/reading';
 import { Icon } from './Icon';
 
 interface ReaderContextMenuProps {
   x: number;
   y: number;
-  onExport: (format: ReadingExportFormat) => void;
+  onExport: (format: ReadingExportFormat, route: ReadingNetworkRoute) => void;
   onClose: () => void;
 }
 
@@ -57,10 +57,10 @@ export function ReaderContextMenu({ x, y, onExport, onClose }: ReaderContextMenu
     }
   };
 
-  const run = (format: ReadingExportFormat) => {
+  const run = (format: ReadingExportFormat, route: ReadingNetworkRoute = 'auto') => {
     // 先关菜单再导出，避免目录对话框弹出时菜单还挂着焦点。
     onClose();
-    onExport(format);
+    onExport(format, route);
   };
 
   return createPortal(
@@ -85,6 +85,12 @@ export function ReaderContextMenu({ x, y, onExport, onClose }: ReaderContextMenu
       <button type="button" role="menuitem" onClick={() => run('markdown')}>
         <Icon name="save" />
         <span>另存为 Markdown</span>
+      </button>
+      <button type="button" role="menuitem" onClick={() => run('html', 'proxy')}>
+        <Icon name="save" /><span>代理另存为 HTML</span>
+      </button>
+      <button type="button" role="menuitem" onClick={() => run('markdown', 'proxy')}>
+        <Icon name="save" /><span>代理另存为 Markdown</span>
       </button>
     </div>,
     document.body,

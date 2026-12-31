@@ -9,6 +9,7 @@ import {
   type ReadingArticle,
   type ReadingArticleDetail,
   type ReadingFilter,
+  type ReadingNetworkRoute,
 } from '../lib/reading';
 import { onSyncEvents } from '../lib/readingSync';
 
@@ -202,7 +203,7 @@ export function useReading() {
     }
   }, []);
 
-  const addBatch = React.useCallback(async (urls: string[]): Promise<void> => {
+  const addBatch = React.useCallback(async (urls: string[], route: ReadingNetworkRoute = 'auto'): Promise<void> => {
     if (urls.length === 0) return;
     setBatchErrors([]);
     setBatch({ running: true, total: urls.length, done: 0, ok: 0, failed: 0, current: urls[0] });
@@ -210,7 +211,7 @@ export function useReading() {
     const failures: BatchError[] = [];
     for (const url of urls) {
       try {
-        added.push(await reading.quickAdd(url));
+        added.push(await reading.quickAdd(url, route));
       } catch (caught) {
         failures.push({ url, message: caught instanceof Error ? caught.message : String(caught) });
       }
@@ -232,7 +233,7 @@ export function useReading() {
   }, []);
 
   /** 秒回：先把链接放进列表，正文由 Rust 后台抓取，解析状态随事件更新。 */
-  const add = React.useCallback(async (raw: string): Promise<boolean> => {
+  const add = React.useCallback(async (raw: string, route: ReadingNetworkRoute = 'auto'): Promise<boolean> => {
     const url = normalizeInputUrl(raw);
     if (!url) {
       setAddError('请输入完整的 http/https 链接');
@@ -242,7 +243,7 @@ export function useReading() {
     setAddError(null);
     setAddNotice(null);
     try {
-      const article = await reading.quickAdd(url);
+      const article = await reading.quickAdd(url, route);
       setArticles((current) => [article, ...current.filter((item) => item.id !== article.id)]);
       return true;
     } catch (caught) {
@@ -320,10 +321,10 @@ export function useReading() {
 
   /** 解析失败后重试：行立即回到「解析中」，结果由 reading://parsed 事件带回。 */
   const retryParse = React.useCallback(
-    async (id: string) => {
+    async (id: string, route?: ReadingNetworkRoute) => {
       mark(id, true);
       try {
-        replaceSummary(await reading.retryParse(id));
+        replaceSummary(await reading.retryParse(id, route));
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : String(caught));
       } finally {

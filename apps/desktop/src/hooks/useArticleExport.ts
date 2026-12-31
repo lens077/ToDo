@@ -12,7 +12,7 @@ import * as React from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauriRuntime } from '../lib/readingSync';
 import { isAndroidRuntime } from '../lib/platform';
-import { reading, resolveExportNaming, type ReadingExportFormat } from '../lib/reading';
+import { reading, resolveExportNaming, type ReadingExportFormat, type ReadingNetworkRoute } from '../lib/reading';
 import { currentAppSettings } from '../lib/appSettings';
 import { recordExport } from '../lib/readingExportRecords';
 
@@ -28,7 +28,7 @@ export interface ExportNotice {
   /** Android：导出落在下载目录/SAF 目录，不显示「打开目录」「复制路径」。 */
   mobile?: boolean;
   /** `dir-missing` 时用来重存：文章 ID 与上次的格式。 */
-  redownload?: { id: string; format: ReadingExportFormat };
+  redownload?: { id: string; format: ReadingExportFormat; route?: ReadingNetworkRoute };
 }
 
 /** 打开目录失败的统一提示文案：目录被移动或删除时 Rust 侧会拒绝打开。 */
@@ -42,7 +42,7 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
   const [exportBusy, setExportBusy] = React.useState(false);
 
   const exportArticle = React.useCallback(
-    async (articleId: string, format: ReadingExportFormat) => {
+    async (articleId: string, format: ReadingExportFormat, route: ReadingNetworkRoute = 'auto') => {
       if (!articleId) {
         onNotice({ kind: 'error', message: '没有可保存的文章' });
         return;
@@ -56,7 +56,7 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
         // 命名在点击时取当前设置：产品后缀（默认）/ 仅标题 / 自定义前后缀。
         const naming = resolveExportNaming(currentAppSettings());
         if (isAndroidRuntime()) {
-          const result = await reading.exportArticleMobile(articleId, format, naming);
+          const result = await reading.exportArticleMobile(articleId, format, naming, route);
           recordExport({
             articleId,
             path: result.path,
@@ -68,18 +68,18 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
           });
           onNotice({
             kind: 'status',
-            message: `已保存到 ${result.path}（图片 ${result.images} 张）`,
+            message: `已保存到 ${result.path}（图片 ${result.images} 张）${result.network_warning ? `；${result.network_warning}` : ''}`,
             path: result.path,
             dir: result.dir,
             uri: result.uri,
             mobile: true,
-            redownload: { id: articleId, format },
+            redownload: { id: articleId, format, route },
           });
           return;
         }
         const dir = await open({ directory: true, multiple: false, title: '选择保存目录（将写入文章的包裹目录：正文 + img/）' });
         if (typeof dir !== 'string') return;
-        const result = await reading.exportArticle(articleId, format, dir, naming);
+        const result = await reading.exportArticle(articleId, format, dir, naming, route);
         // 记下这次保存：卡片据此常驻「打开目录」，提示条消失后也能找回。
         recordExport({
           articleId,
@@ -91,11 +91,11 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
         });
         onNotice({
           kind: 'status',
-          message: `已保存到 ${result.path}（图片 ${result.images} 张）`,
+          message: `已保存到 ${result.path}（图片 ${result.images} 张）${result.network_warning ? `；${result.network_warning}` : ''}`,
           path: result.path,
           dir: result.dir,
           // 「打开目录」失败时提示条要靠它把按钮降级成「重新下载」。
-          redownload: { id: articleId, format },
+          redownload: { id: articleId, format, route },
         });
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
