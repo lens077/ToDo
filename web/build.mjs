@@ -49,7 +49,7 @@ assertSameShape(en, zh);
 
 rmSync(DIST, { recursive: true, force: true });
 mkdirSync(DIST, { recursive: true });
-cpSync(join(HERE, "public"), DIST, { recursive: true });
+cpSync(join(HERE, "public"), DIST, { recursive: true, filter: (source) => source !== join(HERE, "public/_headers") });
 
 const css = readFileSync(join(HERE, "src/site.css"), "utf8");
 const cssHref = `/site.css?v=${createHash("sha256").update(css).digest("hex").slice(0, 10)}`;

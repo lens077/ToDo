@@ -88,3 +88,7 @@ _Avoid_: Daily task list, separate inbox
 - 2026-12-29：Android 构建包装脚本（`zrbbly`）修复 Bash 3.2 签名收尾未绑定变量错误；原始 `make build-android` 端到端 exit 0，APK 签名、SHA-256、包名与 arm64-v8a 核对通过；真机安装未复验。
 
 - 2026-12-29：X v2 优先解析和按需展开串文核心实现入库，聚焦验证83通过/7忽略；实际网络/桌面仍待验。旧Android下载包与本机新签名APK证书不同，不得直接覆盖更新。
+
+## Web 发布安全门禁
+
+2026-12-31 Nuclei 扫描发现公开部署配置及首页安全响应头缺失。Web 发布前对最终上传目录执行 `python3 scripts/web-security-check.py artifact <目录> --platform <static|edgeone|cloudflare>`，平台专有配置只能交给明确消费该配置的平台。发布后对实际 HTTPS HTML 页面执行 `python3 scripts/web-security-check.py http <URL>`，不可用记为 UNKNOWN。源码检查不能代替运行态验收，异常必须回写既有任务中心并追踪。CSP/HSTS 的部署先在预览或测试环境验证，不覆盖已有更严格的页面策略。
