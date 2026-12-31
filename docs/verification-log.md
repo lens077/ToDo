@@ -1594,3 +1594,9 @@ file=…/images/<id>/cover.jpg size=843848
 - 新独立 Chromium 12/12 截图：App、中文和英文官网 × 390/1280 × 深浅；主题图标、对应 favicon 声明、页面无溢出、页面错误 0；外网请求阻断，App 合成数据。4 张营销截图由真实产品浏览器合成场景生成。
 - 原生 iconutil 解出 11 个 ICNS 尺寸/比例；Windows ICO 7 帧和网站 ICO 3 帧头/PNG 尺寸验证。前端生产构建、网站构建、8/8 品牌身份测试、contract guided 检查通过。未运行长客户端打包或签名；未验证真实 Dock/Launcher/Explorer/NSIS/Linux 菜单，不发布。
 - 维护说明：[品牌图标](brand-icons.md)；独立本地证据 `.scratch/icon-integration-evidence/`（不纳入产品补丁）。原工作区保留。
+
+## 2026-12-31 Theo V06-120：SSE 尾沿对账
+
+- 原因：上次同步完成后 1 秒内的末次 SSE 变更被直接忽略；同步锁忙时的跳过亦未保留通知。
+- 实现：`sync_watch.rs` 使用单槽变更通知队列与独立的代次绑定对账线程；末次变更保留至下一次允许同步，锁忙则按原 1 秒间隔重试。同步锁、取消规则、数据模型和服务端未改动。
+- 验证：源代码中实际调度/线程与 6 项测试经 rustc 单独编译执行，全通过；桌面 crate `cargo test -p todo-desktop --lib sync_watch::tests --offline` 6/6 通过；覆盖静默 SSE 的末次变更、并发通知合并、锁忙重试、代次停止、原退避及 SSE 事件识别。项目合同检查通过。未连接真实服务、未读取或写入用户阅读库、未部署。
