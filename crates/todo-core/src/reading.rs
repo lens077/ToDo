@@ -4699,9 +4699,8 @@ fn localize_images_on_route(
             page_url,
             image_dir,
             &format!("{index}"),
-            proxy,
+            allow_image_fallback.then_some(proxy),
             deadline,
-            allow_image_fallback,
         ) {
             downloads.push((source, format!("images/{file}")));
         }
@@ -4738,9 +4737,8 @@ fn localize_cover(
         page_url,
         image_dir,
         "cover",
-        proxy,
+        (!network.is_some_and(|network| network.via_proxy)).then_some(proxy),
         deadline,
-        !network.is_some_and(|network| network.via_proxy),
     )
 }
 
@@ -4965,7 +4963,7 @@ fn download_image_until(
     proxy: &ImageProxyConfig,
     deadline: Option<Instant>,
 ) -> Option<String> {
-    download_image_with_policy(client, url, referer, image_dir, stem, proxy, deadline, true)
+    download_image_with_policy(client, url, referer, image_dir, stem, Some(proxy), deadline)
 }
 
 fn download_image_with_policy(
@@ -4974,9 +4972,8 @@ fn download_image_with_policy(
     referer: &str,
     image_dir: &Path,
     stem: &str,
-    proxy: &ImageProxyConfig,
+    fallback: Option<&ImageProxyConfig>,
     deadline: Option<Instant>,
-    allow_image_fallback: bool,
 ) -> Option<String> {
     let fetch = |target: &str| -> Option<reqwest::blocking::Response> {
         let mut request = client.get(target).header("Referer", referer).header(
@@ -4986,7 +4983,9 @@ fn download_image_with_policy(
         if let Some(deadline) = deadline {
             request = request.timeout(remaining(deadline)?.min(Duration::from_secs(10)));
         }
-        if allow_image_fallback && proxy.is_enabled() && target.starts_with(proxy.base.trim()) {
+        if let Some(proxy) =
+            fallback.filter(|proxy| proxy.is_enabled() && target.starts_with(proxy.base.trim()))
+        {
             for (name, value) in proxy_headers(proxy, target) {
                 request = request.header(name, value);
             }
@@ -4999,16 +4998,12 @@ fn download_image_with_policy(
     // 依次尝试：直连 → 自建代理 → weserv；第一个成功的胜出。
     let candidates = [
         url.to_string(),
-        if allow_image_fallback {
-            image_proxy_url_with_base(url, proxy.base.trim()).unwrap_or_default()
-        } else {
-            String::new()
-        },
-        if allow_image_fallback {
-            image_proxy_url(url).unwrap_or_default()
-        } else {
-            String::new()
-        },
+        fallback
+            .and_then(|proxy| image_proxy_url_with_base(url, proxy.base.trim()))
+            .unwrap_or_default(),
+        fallback
+            .and_then(|_| image_proxy_url(url))
+            .unwrap_or_default(),
     ];
     let mut response = None;
     for (index, candidate) in candidates.iter().enumerate() {
