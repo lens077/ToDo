@@ -595,14 +595,6 @@
     min-height: 210px;
   }
 }
-.r6-net {
-  font-size: 12px;
-  color: var(--ink-2);
-  margin-left: auto;
-  padding: 4px 8px;
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-}
 .r6-visible-tags {
   display: flex;
   flex-wrap: wrap;

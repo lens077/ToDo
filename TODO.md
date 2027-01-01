@@ -164,6 +164,11 @@ columns:
       ↳ 2026-12-23–25 核心实现：① fetch_x_tweet 改为 /2/status → /i/status → syndication 三级，请求带 SumeryVirgo/<版本> UA，fx_tweet_html 兼容 v2 status 与 v1 tweet 包裹；②新增 expand_thread + reading_expand_thread 命令 + 收件箱「展开串文」按钮，/2/thread 按 replying_to 排序合并后续推文；③离线夹具 v2_status/v2_article/v2_thread.json + 设计稿 docs/design/x-link-source-design.html。2026-12-29 复核：cargo test -p todo-core 519 passed、make check-quick 绿（166s）；互动数落库/主页入口仍未做。17:56 用户授权入库及客户端打包；聚焦测试83通过/7忽略，真实网络/桌面尚待验。 <!--n:3z7lvv-->
 - [x] 收件箱：仅成功解码的真实封面显示在文章卡片最左侧，无封面或失败保持原文本布局 <!--t:i12o8g--> #reading #desktop
       ↳ 2027-01-02 用户确认封面在最左侧；复用 ReadingArticle.cover_path 与 coverSource()，成功解码才显示，缺失、慢加载及失败无占位，其他卡片文案、排序及按钮不变。pnpm typecheck/build 通过；Chromium 320/390/768/1440 浅色舒适列表、深色紧凑网格共 8 项封面回归（无图同旧 DOM 几何、长标题、失败、重新解析切换）及 R06 既有 10 项共 18/18 通过。仅合成 IPC 前端，未安装或发布，远端 PR/CI 待主线程处理。 <!--n:i12o8g-->
+- [ ] P0 同步服务版本对齐：验证旧镜像与候选协议差异，隔离数据回归、备份与正式 GitOps 滚动验证；手机复验不覆盖数据 <!--t:opt571--> #sync #release !1
+      ↳ 现役 todo-sync 真实镜像 a75aec3@sha256:8b1c6c13…（不识别addedAt），ArgoCD GitLab main、单Pod上限1CPU/512Mi，PVC数据66MiB，尚未更新。GitLab main与GitHub main分叉，发布只更新经验证镜像的精确GitOps tag；先确认备份与回滚路径，不覆盖其他现役站点。 <!--n:opt571-->
+- [ ] P1 多端同步协议补全：持久变更队列、版本/CAS、离线冲突保护、墓碑与正文/随记协议；双端并发和历史数据恢复先制定验收用例 <!--t:5wllj4--> #sync #design !2
+      ↳ 当前 P0 仅URL集合、补齐空正文、保护本地时间及现有正文。用户已有旧错误时间不猜测恢复；后续以本机主动唤醒、持久变更队列、字段版本与冲突保留、双端对账/删除墓碑、正文/随记身份协议、解析积压自动补偿作为统一P1。 <!--n:5wllj4-->
+- [ ] P2 清理旧版阅读/随记/网络设置失效E2E：以当前R06产品入口及控件为准，保留有价值行为测试 <!--t:q7oeeh--> #test #desktop !3
 
 ## Doing
 - [ ] 人工验收看板任务写回 TODO.md <!--t:h4m9zc--> #desktop #manual !1 ^3000
@@ -175,5 +180,11 @@ columns:
 - [ ] 多包依赖升级：Tauri 2.12.5 / vite 8.3.8 / express 5.3 / Playwright 1.65.1 等 <!--t:e9zhyn--> #deps #ci !3 ◐80
       ↳ 2026-11-19 补：cargo update 对齐 Rust 侧 tauri 2.12.7 / plugin-dialog 2.8.4 / plugin-global-shortcut 2.4.1（此前 tauri build 因版本失配被拦，v0.1.0 发布构建已用此组合）。verify-quick 多次通过；watch 测试簇间歇失败另立 onfv6x。剩余：完整 make check-quick + e2e <!--n:e9zhyn-->
 - [ ] 阅读：解析超时设置、直连优先与自有 HTTP 代理重试 <!--t:2ex1nj--> #reading #desktop !2
+- [ ] P0 同步止损：本地新保存时间、正文与列表写入不得被陈旧远端或过期响应覆盖；旧协议兼容、重复对账收敛 <!--t:n43o1z--> #sync #reading !1
+      ↳ 候选已实现本地时间/正文不受远端覆盖、已持久URL幂等、旧服务不按日期差重推、重新读取清单、正文CAS及图片拉取失败不提交残缺内容。Rust server 30/30、client 10/10、watcher 7/7、core property 12/12、reading_context 29/29；旧服务忽略addedAt、慢拉期间本地写入、429/5xx/断线/取消均有实际合成回归。手机未连接，原数据未读取/改动。 <!--n:n43o1z-->
+- [ ] P0 同步服务限流和有界后台解析：按账号及实例隔离、429 Retry-After、客户端退避，正常批量导入可恢复 <!--t:jwqh66--> #sync #backend !1
+      ↳ 候选按账号/sub 和实例独立分桶，429 Retry-After、HTTP 24/8、SSE 64/4、解析运行2/1、等待含运行128/64，账号表1024且空闲清理；重复POST不重抓，图像以流式传输、慢读/断线仍占实际额度直到完成。真实 Router 签名限流、满队列仍保留URL、重复POST无副作用测试绿。单实例；队满可显式重试，持久自动补偿待P1。 <!--n:jwqh66-->
+- [ ] P1 同步按钮精简：直接同步、真实状态/错误重试/取消；移除无用联网提示，保留解析队列功能 <!--t:vntwwu--> #sync #desktop !2
+      ↳ 直接同步按钮、实际成功/失败/取消及429退避；移除联网徽标、令牌与对账技术弹层，后台联网检测保留。合成IPC Chromium 21/21和当前R06入口10项通过。扩大回归发现旧版阅读/笔记测试有失效定位及行为约定，使用原main 4fd8371隔离重跑4个代表性故障，4/4同样失败；未把旧测试误报为此次修复回归，单列测试债。未真机。 <!--n:vntwwu-->
 
 ## Done

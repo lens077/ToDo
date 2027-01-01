@@ -55,25 +55,16 @@ fn pulled(id: &str, url: &str, added_at: i64, word_count: u32) -> ReadingArticle
 }
 
 // ---------------------------------------------------------------------------
-// I8. `added_at` converges to the earliest known save time (commit 56d3781).
-//
-// Bug: push omitted `addedAt`, so server stubs were created with `added_at = now`.
-// Every pulled article then read "1 minute ago" and ordering collapsed. The fix has
-// three parts, and the invariant is what they must jointly produce:
-//
-//   - `add_failed_with(url, Some(t))` seeds a stub with the *source* save time;
-//   - `heal_added_at` only moves the value earlier (`WHERE added_at > ?2`);
-//   - `save_pulled` takes `min(local, remote)`.
-//
-// Net rule: after any number of pushes and pulls, both sides hold the earliest save
-// time ever seen, and a further round changes nothing (idempotent convergence).
+// I8. Existing added_at is durable local save time. A newly imported row
+// inherits the source timestamp; a mismatch on a known URL does not prove
+// timestamp corruption. Explicit historical repairs remain separate from sync.
 // ---------------------------------------------------------------------------
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn added_at_heals_to_the_earliest_value(
+    fn pull_preserves_local_save_time_regardless_of_remote_order(
         original in 1_000_000_000_000i64..2_000_000_000_000,
         drift in 0i64..1_000_000_000_000,
         server_first in any::<bool>(),
@@ -91,8 +82,8 @@ proptest! {
         };
         store.add_failed_with(url, Some(local_seed)).expect("seed local");
 
-        // The remote side sends its own value; `save_pulled` must take the min.
-        // word_count == 0 on both sides so the update branch actually runs.
+        // A different timestamp alone may be a legitimate re-save; it cannot
+        // overwrite this device's durable save time.
         let detail = pulled("remote-id", url, remote_seed, 0);
         store.save_pulled(&detail, "https://sync.example.com", None)
             .expect("pull applies");
@@ -100,8 +91,8 @@ proptest! {
         let after = store.list().expect("list").into_iter().next().expect("one article");
         prop_assert_eq!(
             after.added_at,
-            original,
-            "after a pull both sides must hold the earliest save time (local {}, remote {})",
+            local_seed,
+            "existing local save time must remain unchanged (local {}, remote {})",
             local_seed,
             remote_seed
         );
@@ -141,11 +132,9 @@ proptest! {
         );
     }
 
-    /// Convergence is reached in one round and then stays put: the sync filters
-    /// compare `added_at` for equality, so a value that keeps moving would make
-    /// every round re-push the same article forever.
+    /// Repeated pulls with a different timestamp remain a no-op.
     #[test]
-    fn added_at_stops_moving_after_one_round(
+    fn added_at_never_moves_on_repeated_pulls(
         a in 1_000_000_000_000i64..2_000_000_000_000,
         b in 1_000_000_000_000i64..2_000_000_000_000,
     ) {
@@ -158,7 +147,7 @@ proptest! {
             .expect("pull")
             .article
             .added_at;
-        prop_assert_eq!(first, a.min(b));
+        prop_assert_eq!(first, a);
 
         // Second round with the same remote value must be a no-op.
         let second = store
@@ -166,7 +155,7 @@ proptest! {
             .expect("pull again")
             .article
             .added_at;
-        prop_assert_eq!(second, first, "a converged value must not move again");
+        prop_assert_eq!(second, first, "the local value must not move again");
     }
 
     /// A stub seeded with an explicit save time keeps it, rather than stamping "now".

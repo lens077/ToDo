@@ -107,7 +107,7 @@ pub use reading::{
     ReadingAnnotation, ReadingAnnotationInput, ReadingArticle, ReadingArticleDetail,
     ReadingContext, ReadingContextInput, ReadingExportFormat, ReadingExportNaming,
     ReadingExportResult, ReadingLink, ReadingNetworkRoute, ReadingNetworkSettings, ReadingShelf,
-    ReadingStore, ShelfChange, WechatLinkMeta,
+    ReadingStore, ShelfChange, WechatLinkMeta, PullOutcome, PullInterruption,
 };
 pub use reconcile::*;
 pub use scan::{import_text, scan, CodeComment, LooseCheckbox, ScanOptions, ScanReport, ScanStats};

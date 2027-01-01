@@ -204,6 +204,11 @@ impl ReconcileSchedule {
         self.pending |= busy;
     }
 
+    fn rate_limited(&mut self, now: Instant, delay: Duration) {
+        self.not_before = now + delay.max(MIN_SYNC_GAP);
+        self.pending = true;
+    }
+
     fn wait(&self, now: Instant) -> Duration {
         if self.pending {
             self.not_before
@@ -224,7 +229,7 @@ fn reconcile_pending<F>(
     mine: u64,
     mut reconcile: F,
 ) where
-    F: FnMut() -> bool,
+    F: FnMut() -> (bool, Option<Duration>, bool),
 {
     let mut schedule = ReconcileSchedule::new(Instant::now());
     loop {
@@ -240,8 +245,15 @@ fn reconcile_pending<F>(
             if stale(generation, mine) {
                 return;
             }
-            let busy = reconcile();
-            schedule.finished(Instant::now(), busy);
+            let (busy, retry_after, auth_rejected) = reconcile();
+            if auth_rejected {
+                return;
+            }
+            if let Some(delay) = retry_after {
+                schedule.rate_limited(Instant::now(), delay);
+            } else {
+                schedule.finished(Instant::now(), busy);
+            }
             continue;
         }
         match changes.recv_timeout(schedule.wait(Instant::now())) {
@@ -349,7 +361,25 @@ fn run(
                     }
                 }
             }
+            Ok(response)
+                if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || response.status() == reqwest::StatusCode::FORBIDDEN =>
+            {
+                publish(
+                    &app,
+                    &status,
+                    LinkStatus {
+                        state: LinkState::Offline,
+                        retry_in: 0,
+                        error: Some("服务器拒绝凭据，请更新登录信息".into()),
+                    },
+                );
+                return;
+            }
             Ok(response) => {
+                if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    backoff = Duration::from_secs(sync::retry_after(&response));
+                }
                 let error = format!("服务器返回 {}", response.status());
                 publish(
                     &app,
@@ -386,14 +416,14 @@ fn run(
     }
 }
 
-/// Returns true only if the shared sync lock rejected this attempt.
-fn reconcile(app: &AppHandle, config: &Config) -> bool {
+/// Returns whether sync was busy and any server-mandated retry delay.
+fn reconcile(app: &AppHandle, config: &Config) -> (bool, Option<Duration>, bool) {
     let Some(store) = crate::reading::runtime_reading_store() else {
         let _ = app.emit(
             "reading://sync-error",
             "阅读库不可用：无法确定用户主目录".to_string(),
         );
-        return false;
+        return (false, None, false);
     };
     let _ = app.emit("reading://sync-start", ());
     match sync::run_with_progress(&store, &config.base, &config.token, &|progress| {
@@ -401,12 +431,14 @@ fn reconcile(app: &AppHandle, config: &Config) -> bool {
     }) {
         Ok(report) => {
             let busy = report.skipped;
+            let retry_after = report.retry_after_secs.map(Duration::from_secs);
+            let auth_rejected = report.auth_rejected;
             let _ = app.emit("reading://synced", report);
-            busy
+            (busy, retry_after, auth_rejected)
         }
         Err(error) => {
             let _ = app.emit("reading://sync-error", error);
-            false
+            (false, None, false)
         }
     }
 }
@@ -444,6 +476,20 @@ mod tests {
     }
 
     #[test]
+    fn rate_limit_keeps_pending_and_respects_retry_after() {
+        let now = Instant::now();
+        let mut schedule = ReconcileSchedule::new(now);
+        schedule.request();
+        assert!(schedule.take_due(now));
+        schedule.rate_limited(now, Duration::from_secs(60));
+        schedule.request();
+        assert!(!schedule.take_due(now + Duration::from_secs(59)));
+        assert!(schedule.take_due(now + Duration::from_secs(60)));
+        schedule.finished(now + Duration::from_secs(60), false);
+        assert!(!schedule.take_due(now + Duration::from_secs(120)));
+    }
+
+    #[test]
     fn actual_worker_keeps_trailing_event_while_first_sync_runs() {
         let generation = Arc::new(AtomicU64::new(1));
         let worker_generation = generation.clone();
@@ -458,7 +504,7 @@ mod tests {
                     first = false;
                     finish_first.recv_timeout(Duration::from_secs(5)).unwrap();
                 }
-                false
+                (false, None, false)
             });
         });
         assert!(request_reconcile(&changes));
@@ -487,7 +533,7 @@ mod tests {
                 let busy = first;
                 first = false;
                 started.send(busy).unwrap();
-                busy
+                (busy, None, false)
             });
         });
         assert!(request_reconcile(&changes));

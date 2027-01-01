@@ -26,19 +26,13 @@ import {
 } from '../lib/clipboardLinks';
 import {
   cancelSync,
-  formatSyncProgress,
-  formatSyncReport,
   isTauriRuntime,
-  linkLabel,
   onSyncEvents,
-  type LinkStatus,
-  type SyncProgress,
   type SyncReport,
 } from '../lib/readingSync';
 import { authBridge } from '../lib/auth';
 
 export function ReadingView({model}:{model:ReadingModel}) {
-  const online=model.online;
   const [draft, setDraft] = React.useState('');
   const [networkRoute, setNetworkRoute] = React.useState<ReadingNetworkRoute>('auto');
   const [proxyChecking,setProxyChecking] = React.useState(false);
@@ -201,8 +195,7 @@ export function ReadingView({model}:{model:ReadingModel}) {
           <span className="inbox-stats__sep" aria-hidden="true">·</span>
           <span><b>{counts.unread}</b> 未读</span>
         </span>
-        <span className="r6-net" role="status">{online?'已联网':'离线 · 本地可用'}</span>
-        <SyncControl disabled={model.adding || model.batch.running} onSynced={model.refresh} inHeader />
+        <SyncControl disabled={model.adding || model.batch.running} onSynced={model.refresh} />
       </header>
 
       <form
@@ -244,7 +237,7 @@ export function ReadingView({model}:{model:ReadingModel}) {
 
             role="status"
           >
-            先保存到本机，联网后解析
+            保存后自动解析
           </span>
           {(isLinkDraft || batchOpen || clipboard) && (
             <label className="reading-route-choice">
@@ -436,139 +429,129 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   return invoke<T>(command, args);
 }
 
-/// 与 todo-sync 服务器（todo-sync.apikv.com）对账。同步绑定账号（2026-11-28
-/// 拍板）：登录后授权服务随激活/刷新响应下发同步凭据，App 启动即交给 Rust
-/// 常驻线程——它保持 `/stream` 长连接，连上先补推离线期间攒下的条目，之后
-/// 每次服务器变更自动对账；断线退避重试。手工 token 配置已删除；未登录或
-/// 服务端未配置时这里只展示状态与「立即对账」（凭据可用的前提下）。
-/// 头部用状态芯片形态（inHeader）：teal 圆点 + 状态文案。
-function SyncControl({ disabled, onSynced, inHeader = false }: { disabled: boolean; onSynced: () => void; inHeader?: boolean }) {
-  const [open, setOpen] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
-  const [progress, setProgress] = React.useState<SyncProgress | null>(null);
-  const [report, setReport] = React.useState<string | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
-  const [link, setLink] = React.useState<LinkStatus>({ state: 'idle', retry_in: 0, error: null });
-  const [signedIn, setSignedIn] = React.useState<boolean | null>(null);
+// One direct sync action. Connectivity is not success: only a completed
+// reconciliation with no errors may display a success result.
+function SyncControl({ disabled, onSynced }: { disabled: boolean; onSynced: () => void }) {
+  const [manualBusy, setManualBusy] = React.useState(false);
+  const [autoBusy, setAutoBusy] = React.useState(false);
+  const [cancelling, setCancelling] = React.useState(false);
+  const [result, setResult] = React.useState<'idle' | 'ok' | 'failed' | 'login'>('idle');
+  const [retryUntil, setRetryUntil] = React.useState(0);
+  const manual = React.useRef(false);
+  const cancelRequested = React.useRef(false);
   const onSyncedRef = React.useRef(onSynced);
   onSyncedRef.current = onSynced;
+  const settle = React.useCallback((report: SyncReport, manual = false) => {
+    if (report.skipped) return;
+    if (report.auth_rejected) {
+      setResult('login');
+    } else if (report.retry_after_secs && Number.isFinite(report.retry_after_secs) && report.retry_after_secs > 0) {
+      const until = Date.now() + report.retry_after_secs * 1000;
+      setRetryUntil((current) => Math.max(current, until));
+      setResult('failed');
+    } else {
+      setResult(report.errors.length ? 'failed' : report.cancelled ? 'idle' : 'ok');
+    }
+    if (manual && report.pulled > 0) onSyncedRef.current();
+  }, []);
+
+  React.useEffect(() => {
+    if (!retryUntil) return;
+    const timer = window.setTimeout(() => setRetryUntil(0), Math.max(0, retryUntil - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [retryUntil]);
+
+  // A previous success is no longer current once a local save starts.
+  React.useEffect(() => {
+    if (disabled) setResult((current) => current === 'ok' ? 'idle' : current);
+  }, [disabled]);
 
   React.useEffect(() => {
     if (!isTauriRuntime()) return;
+    let disposed = false;
     let stop: (() => void) | undefined;
-    void authBridge.status().then((status) => setSignedIn(status.signed_in)).catch(() => setSignedIn(null));
-    const unlistenAuth = authBridge.subscribe((status) => setSignedIn(status.signed_in));
     void onSyncEvents({
-      onLink: (status) => {
-        setLink(status);
-        if (status.state === 'offline' && status.error) setError(status.error);
-        if (status.state === 'online') setError(null);
-      },
       onStart: () => {
-        setBusy(true);
-        setProgress(null);
+        if (!disposed) setAutoBusy(true);
       },
-      onProgress: (next) => setProgress(next),
-      onSynced: (next) => {
-        setBusy(false);
-        setProgress(null);
-        setError(null);
-        setReport(formatSyncReport(next));
-        // 只有真的拉到了新条目才刷新列表，避免每次心跳都重排卡片。
-        if (next.pulled > 0) onSyncedRef.current();
+      onSynced: (report) => {
+        if (disposed) return;
+        setAutoBusy(false);
+        if (!manual.current) {
+          setCancelling(false);
+          cancelRequested.current = false;
+        }
+        settle(report);
       },
-      onError: (message) => {
-        setBusy(false);
-        setProgress(null);
-        setError(message);
+      onError: () => {
+        if (disposed) return;
+        setAutoBusy(false);
+        if (!manual.current) {
+          setCancelling(false);
+          cancelRequested.current = false;
+        }
+        setResult('failed');
       },
     }).then((unlisten) => {
-      stop = unlisten;
-    });
+      if (disposed) unlisten();
+      else stop = unlisten;
+    }).catch(() => {});
     return () => {
+      disposed = true;
       stop?.();
-      void unlistenAuth.then((off) => off());
     };
-  }, []);
+  }, [settle]);
 
   if (!isTauriRuntime()) return null;
-
+  const busy = manualBusy || autoBusy;
+  const waiting = retryUntil > Date.now();
   const run = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    // 决策⑩：凭据就是账号令牌；未登录时没有对账可言。
-    const config = await authBridge.syncCredentials().catch(() => null);
-    if (!config) {
-      setBusy(false);
-      setError('未登录：登录后自动同步文章列表');
-      return;
-    }
+    if (manual.current || busy || disabled || waiting) return;
+    manual.current = true;
+    cancelRequested.current = false;
+    setManualBusy(true);
+    setResult('idle');
     try {
-      const result = await call<SyncReport>('reading_sync_now', { base: config.base, token: config.token });
-      setReport(formatSyncReport(result));
-      onSynced();
-    } catch (cause) {
-      setError(String(cause));
+      const config = await authBridge.syncCredentials();
+      if (cancelRequested.current) return;
+      if (!config) {
+        setResult('login');
+        return;
+      }
+      const report = await call<SyncReport>('reading_sync_now', { base: config.base, token: config.token });
+      settle(report, true);
+    } catch {
+      setResult('failed');
     } finally {
-      setBusy(false);
+      manual.current = false;
+      cancelRequested.current = false;
+      setManualBusy(false);
+      setCancelling(false);
     }
   };
-
-  const headerChip = () => {
-    if (busy) return { text: '同步中…', state: 'busy' as const };
-    switch (link.state) {
-      case 'online':
-        return { text: '已同步', state: 'online' as const };
-      case 'connecting':
-        return { text: '连接中…', state: 'busy' as const };
-      case 'offline':
-        return { text: '离线', state: 'offline' as const };
-      default:
-        return { text: '同步', state: 'idle' as const };
-    }
+  const cancel = async () => {
+    if (cancelling) return;
+    cancelRequested.current = true;
+    setCancelling(true);
+    try { await cancelSync(); }
+    catch { setCancelling(false); }
   };
-  const chip = inHeader ? headerChip() : null;
-
+  const text = cancelling ? '取消中…' : busy ? '同步中…' : waiting ? '稍后重试' :
+    result === 'ok' ? '已同步' : result === 'failed' ? '重试同步' :
+    result === 'login' ? '请先登录' : '同步';
   return (
     <span className="reading-sync">
-      <button
-        type="button"
-        className={inHeader ? 'inbox-sync' : 'reading-add__browser'}
-        disabled={disabled || busy}
-        title={link.state === 'idle' ? '与 todo-sync 服务器双向对账（绑定账号，登录即自动同步）' : linkLabel(link)}
-        onClick={() => setOpen((current) => !current)}
-      >
-        {chip && <i className="inbox-sync__dot" data-state={chip.state} aria-hidden="true" />}
-        {chip ? chip.text : busy ? '同步中…' : '同步'}
+      <button type="button" className="inbox-sync" data-state={busy ? 'busy' : result}
+        disabled={disabled || busy || waiting}
+        aria-label={busy || waiting ? text : result === 'ok' ? '已同步，再次同步' : text}
+        aria-busy={busy}
+        title={result === 'failed' ? '同步未完成，本地内容已保留。点击重试。' : text}
+        onClick={() => void run()}>
+        <span className="inbox-sync__icon" aria-hidden="true"><Icon name={result === 'ok' && !busy ? 'check' : 'refresh'} /></span>
+        <span role="status" aria-live="polite">{text}</span>
       </button>
-      {open && (
-        <span className="reading-sync__panel">
-          <span className="reading-sync__hint">
-            {signedIn === false
-              ? '未登录：登录后自动同步文章列表（绑定账号，无需配置 token）'
-              : '同步已绑定账号：登录后自动对账，令牌随账号刷新自动续期'}
-          </span>
-          <span className="reading-sync__actions">
-            <button type="button" className="reading-sync__run" disabled={busy} onClick={() => void run()}>
-              立即对账
-            </button>
-            {busy && (
-              <button type="button" className="text-action reading-sync__cancel" onClick={() => void cancelSync()}>
-                取消
-              </button>
-            )}
-          </span>
-          <span className="reading-sync__state" data-state={link.state}>
-            {linkLabel(link)}
-          </span>
-          {busy && progress && (
-            <span className="reading-sync__report" role="status">{formatSyncProgress(progress)}</span>
-          )}
-          {report && <span className="reading-sync__report" role="status">{report}</span>}
-          {error && <span className="reading-sync__error" role="alert">{error}</span>}
-        </span>
-      )}
+      {busy && <button type="button" className="reading-sync__cancel" aria-label="取消同步"
+        title="取消同步" disabled={cancelling} onClick={() => void cancel()}><Icon name="close" /></button>}
     </span>
   );
 }
