@@ -28,6 +28,33 @@
           "value": "default-src 'self'; script-src 'self' https://umami.apikv.com; connect-src 'self' https://umami.apikv.com https://sponsor-api.apikv.com; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
         }
       ]
+    },
+    {
+      "source": "/assets/*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/zh/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=60, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/en/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=60, must-revalidate"
+        }
+      ]
     }
   ]
 }

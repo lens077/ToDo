@@ -52,11 +52,17 @@ mkdirSync(DIST, { recursive: true });
 cpSync(join(HERE, "public"), DIST, { recursive: true, filter: (source) => source !== join(HERE, "public/_headers") });
 
 const css = readFileSync(join(HERE, "src/site.css"), "utf8");
-const cssHref = `/site.css?v=${createHash("sha256").update(css).digest("hex").slice(0, 10)}`;
+const cssHref = `/assets/site.${createHash("sha256").update(css).digest("hex").slice(0, 12)}.css`;
+mkdirSync(join(DIST, "assets"), { recursive: true });
+writeFileSync(join(DIST, cssHref.slice(1)), css);
+// Preserve old URLs without immutable caching; new pages reference content-hashed files.
 writeFileSync(join(DIST, "site.css"), css);
+const preview = readFileSync(join(HERE, "public/r01-preview.js"), "utf8");
+const previewHref = `/assets/preview.${createHash("sha256").update(preview).digest("hex").slice(0, 12)}.js`;
+writeFileSync(join(DIST, previewHref.slice(1)), preview);
 
 for (const lang of Object.keys(CONTENT)) {
-  const html = renderPage(CONTENT[lang], { lang, cssHref, content: CONTENT });
+  const html = renderPage(CONTENT[lang], { lang, cssHref, previewHref, content: CONTENT });
   mkdirSync(join(DIST, lang), { recursive: true });
   writeFileSync(join(DIST, lang, "index.html"), html);
   // Privacy page (footer link; noindex, not in the sitemap).

@@ -1,35 +1,14 @@
-// Shared Virgo landing renderer; source text is localized in content.<lang>.mjs.
-// Website redesign approved 2026-12-29. Keep release metadata, language routing,
-// privacy, attribution, sponsor payment plumbing and all historical anchor links.
 import { SITE } from "./site.mjs";
-
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const attr = (s) => esc(s).replace(/"/g, "&quot;");
-const icons = {
-  desktop: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3" width="19" height="14" rx="2"/><path d="M8 21h8m-4-4v4" stroke-linecap="round"/></svg>',
-  mobile: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M10.5 19h3" stroke-linecap="round"/></svg>',
-  cli: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="19" height="17" rx="2"/><path d="m7 8 4 4-4 4m6 0h4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-};
-const kicker = (t) => `<p class="kicker">${esc(t)}</p>`;
-const titleLines = (lines) => lines.map(esc).join("<br>");
-const legacy = (id) => `<span class="legacy-anchor" id="${attr(id)}" aria-hidden="true"></span>`;
-const checks = (items) => `<ul class="checklist">${items.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`;
-const intro = (section, id) => `<div class="intro"><div>${kicker(section.kicker)}<h2 id="h-${id}">${esc(section.title)}</h2></div><p>${esc(section.sub)}</p></div>`;
-function shot([src, alt, title, label], c, eager=false) {
-  return `<figure class="screen"><div class="frame"><div class="framebar" aria-hidden="true"><i></i><i></i><i></i><span>${esc(title)}</span></div><img src="/screens/${attr(src)}" alt="${attr(alt)}" width="1280" height="860" ${eager?'fetchpriority="high"':'loading="lazy"'} decoding="async"></div><figcaption class="caption"><span>${esc(label)}</span><span>${esc(c.caption)}</span></figcaption></figure>`;
-}
-
-export function renderPage(c, { lang, cssHref, content }) {
-  const alternates = Object.entries(content)
-    .map(([l, lc]) => `<link rel="alternate" hreflang="${lc.hreflang}" href="${SITE.origin}/${l}/">`).join("\n");
-  const switcher = Object.entries(content).filter(([l]) => l !== lang)
-    .map(([l, lc]) => `<a class="lang" href="/${l}/" hreflang="${lc.hreflang}" lang="${lc.htmlLang}" data-lang="${l}" aria-label="${attr(lc.ui.readIn)}" data-umami-event="lang_switch" data-umami-event-to="${l}">${esc(lc.langName)}</a>`).join("");
-  const cards = c.get.cards.map(([name,arch,desc,label,key,icon]) => `<article class="platform"><div class="platform-head">${icons[icon]}<div><h3>${esc(name)}</h3><small>${esc(arch)}</small></div></div><p>${esc(desc)}</p><a class="download" data-umami-event="download" data-umami-event-from="${attr(key)}" href="${attr(c.downloads[key])}" rel="noopener">${esc(label)} <span aria-hidden="true">↓</span></a></article>`).join("");
-  const tierItems = c.pricing.tiers.map((t, i) => {
-    const amount = SITE.sponsor?.tiers[i];
-    return `<li><button class="tier" type="button"${amount ? ` data-sponsor-amount="${amount}"` : ""}>${esc(t)}</button></li>`;
-  }).join("");
-  const f = SITE.filing;
+const esc = (s) => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const attr = (s) => esc(s).replace(/"/g,"&quot;");
+const legacy = (id) => `<span class="legacy-anchor" id="${id}" aria-hidden="true"></span>`;
+const icons=['<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M4 6h16v12H4zM8 12h8m-4-3v6"/></svg>','<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M3 6h7l2 2h9v12H3z"/></svg>','<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M5 3h14v18H5zM8 7h8m-8 4h8m-8 4h5"/></svg>'];
+export function renderPage(c,{lang,cssHref,previewHref,content}){
+ const x=c.r01, f=SITE.filing;
+ const alternates=Object.entries(content).map(([l,v])=>`<link rel="alternate" hreflang="${v.hreflang}" href="${SITE.origin}/${l}/">`).join("\n");
+ const switcher=Object.entries(content).filter(([l])=>l!==lang).map(([l,v])=>`<a class="lang" href="/${l}/" hreflang="${v.hreflang}" lang="${v.htmlLang}" data-lang="${l}">${esc(v.langName)}</a>`).join("");
+ const rows=['app','apk','win'].map((key,i)=>`<div class="release-row"><h3>${['macOS','Android','Windows'][i]}</h3><p>${esc(x.platforms[i])}</p><a class="btn small" data-umami-event="download" data-umami-event-from="${key}" href="${attr(c.downloads[key])}">${esc(x.download[i===1?4:3])}</a></div>`).join("");
+ const tiers=c.sponsor.tiers.map((t,i)=>`<li><button class="tier" type="button"${SITE.sponsor.tiers[i]?` data-sponsor-amount="${SITE.sponsor.tiers[i]}"`:' data-sponsor-custom'}>${esc(t)}</button></li>`).join("");
   return `<!doctype html>
 <html lang="${c.htmlLang}" data-scene="${SITE.scene}">
 <head>
@@ -58,58 +37,18 @@ ${alternates}
 <meta name="sponsor-api" content="${attr(SITE.sponsor?.api ?? "")}">
 <script defer src="/sponsor.js"></script>
 <script defer src="/language.js"></script>
+<script defer src="${previewHref}"></script>
 </head>
-<body>
-<a href="#main" class="skip">${esc(c.ui.skip)}</a>
-<div class="shell"><header class="nav">
-   <a href="/${lang}/" class="brand" aria-label="${attr(c.ui.home)}"><picture><source srcset="/brand-mark-dark.png" media="(prefers-color-scheme: dark)"><img class="logo" src="/brand-mark-light.png" alt="" width="42" height="42"></picture><span><small>${esc(c.brand.kicker)}</small>${esc(c.brand.name)}</span></a>
-   <nav class="links" aria-label="${attr(c.ui.nav)}">${c.nav.map(([href,label],i)=>`<a href="${attr(href)}"${i===3?' class="pill"':""}>${esc(label)}</a>`).join("")}${switcher}</nav>
-</header>
-<main id="main">
-<section class="hero" aria-labelledby="h-hero">
-  <div>${kicker(c.brand.sub)}<h1 id="h-hero">${esc(c.hero.title[0])}<br>${esc(c.hero.title[1])}<em>${esc(c.hero.title[2])}</em></h1>
-   <p class="lead">${esc(c.hero.lede)}</p><div class="actions">
-    <a class="btn primary" href="#download">${esc(c.hero.actions[0])} <span aria-hidden="true">↓</span></a>
-    <a class="btn" href="#tasks">${esc(c.hero.actions[1])} <span aria-hidden="true">↘</span></a>
-   </div><p class="subtext">${titleLines(c.hero.fine)}</p>
-  </div>${shot(c.hero.shot,c,true)}
-</section>
-${legacy("how")}<section id="tasks" class="section" aria-labelledby="h-tasks">
-  ${intro(c.tasks,"tasks")}<div class="three">${c.tasks.steps.map(([name,desc],i)=>`<article class="step"><span class="n" aria-hidden="true">${String(i+1).padStart(2,"0")}</span><h3>${esc(name)}</h3><p>${esc(desc)}</p></article>`).join("")}</div>
-</section>
-${legacy("views")}<section id="reading" class="section" aria-labelledby="h-reading">
-  <div class="split reverse"><div class="copy">${kicker(c.reading.kicker)}<h2 id="h-reading">${titleLines(c.reading.title)}</h2><p>${esc(c.reading.body)}</p>${checks(c.reading.checks)}</div>
-    <div class="read-stack">${shot(c.reading.shot,c)}<div class="mini-screen"><img src="/screens/inbox-list.jpg" alt="${attr(c.reading.miniAlt)}" width="1280" height="860" loading="lazy" decoding="async"></div></div>
-  </div>
-</section>
-<section id="intelligence" class="section" aria-labelledby="h-intelligence">
-  <div class="dark-panel"><div>${kicker(c.intelligence.kicker)}<span class="badge">${esc(c.intelligence.badge)}</span><h2 id="h-intelligence">${titleLines(c.intelligence.title)}</h2><p>${esc(c.intelligence.body)}</p>${checks(c.intelligence.checks)}</div>${shot(c.intelligence.shot,c)}</div>
-</section>
-${legacy("bounds")}<section id="trust" class="section" aria-labelledby="h-trust">
-  ${intro(c.trust,"trust")}<div class="trust">${c.trust.items.map(([name,desc])=>`<article><h3>${esc(name)}</h3><p>${esc(desc)}</p></article>`).join("")}</div>
-</section>
-${legacy("free")}<section id="pricing" class="section" aria-labelledby="h-pricing">
-  <div class="pricing"><div>${kicker(c.pricing.kicker)}<h2 id="h-pricing">${esc(c.pricing.title)}</h2><p>${esc(c.pricing.body)}</p></div>
-    <div class="price"><b>¥0</b><small>${esc(c.pricing.personal)}</small><hr><b>¥299</b><small>${esc(c.pricing.company)}</small><p><a href="mailto:${attr(f.email)}">${esc(c.pricing.contact)}</a></p></div>
-  </div>
-  <details class="sponsor"><summary>${esc(c.pricing.sponsorTitle)}</summary><p>${esc(c.pricing.sponsorBody)}</p><ul class="tiers">${tierItems}</ul><p>${esc(c.pricing.channels)}</p><p role="status" class="sponsor-msg" data-sponsor-msg hidden></p></details>
-</section>
-${legacy("get")}<section id="download" class="section" aria-labelledby="h-download">
-  ${intro(c.get,"download")}<div class="platforms">${cards}</div>
-  <div class="release-info"><a href="${attr(c.downloads.sums)}" rel="noopener">${esc(c.get.sums[0])}</a><a href="${attr(c.downloads.androidSums)}" rel="noopener">${esc(c.get.sums[1])}</a><span>· ${esc(c.get.linux)}</span><a href="${attr(c.mailto)}">${esc(c.get.help)}</a></div>
-  <details><summary>${esc(c.get.summary)}</summary>${c.get.details.map(x=>`<p>${esc(x)}</p>`).join("")}</details>
-</section>
-</main>
-<footer class="footer">
-  <div>${esc(c.footer.sub)}</div><div><a href="/privacy/${lang}/">${esc(c.privacy.title)}</a> · <a href="#trust">${esc(c.footer.links[0])}</a> · <a href="#pricing">${esc(c.footer.links[1])}</a> · <a href="#main">${esc(c.footer.links[2])}</a></div>
-  <p class="footer-note">${esc(c.footer.note)}<br>${f.owner} · <a href="${attr(f.icp.href)}" rel="noopener noreferrer" target="_blank">${esc(f.icp.text)}</a> · <a href="${attr(f.police.href)}" rel="noopener noreferrer" target="_blank">${esc(f.police.text)}</a> · <a href="mailto:${attr(f.email)}">${esc(f.email)}</a></p>
-</footer></div>
-<script>if(new URLSearchParams(location.search).has("sponsor")){document.querySelector("details.sponsor").open=true}</script>
-</body>
-</html>
-`;
+<body><a class="skip" href="#main">${esc(c.ui.skip)}</a>
+<header><div class="wrap nav"><a class="brand" href="/${lang}/"><img alt="" src="/brand-r06.svg"><div>Virgo<span>SUMERY</span></div></a><nav aria-label="${attr(c.ui.nav)}"><a href="#inbox">${esc(x.nav[0])}</a><a href="#notes">${esc(x.nav[1])}</a><a href="#price">${esc(x.nav[2])}</a>${switcher}</nav><a class="btn primary small" href="#download">${esc(x.nav[3])}</a></div></header>
+<main id="main"><section class="wrap hero"><h1>${esc(x.hero[0])}<br><span>${esc(x.hero[1])}</span></h1><div class="hero-side"><p>${esc(x.lead)}</p><div class="buttons"><a class="btn primary" href="#download">${esc(x.cta[0])}<svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></a><a class="btn" href="#inbox">${esc(x.cta[1])}</a></div><p class="note">${esc(x.state)}</p></div></section>
+<section class="wrap preview"><div class="stage"><div class="stage-main"><div class="stage-top"><div class="tabs" role="tablist" aria-label="${esc(x.preview[0])} / ${esc(x.preview[1])}"><button role="tab" aria-selected="true" data-view="inbox">${esc(x.preview[0])}</button><button role="tab" aria-selected="false" data-view="handwriting" tabindex="-1">${esc(x.preview[1])}</button></div></div><div class="desktop-img"><img id="desktop" src="/screens/r06-inbox-1440.png" alt="${attr(x.preview[0])} · Desktop"></div></div><div class="phone"><img id="phone" src="/screens/r06-inbox-390.png" alt="${attr(x.preview[0])} · Mobile"></div></div><div class="caption"><span>${esc(x.preview[2])}</span><span>${esc(x.preview[3])}</span></div></section>
+${legacy("how")}${legacy("tasks")}${legacy("reading")}${legacy("views")}${legacy("bounds")}${legacy("trust")}<section id="inbox" class="wrap feature"><div><h2>${esc(x.inbox[0])}<br>${esc(x.inbox[1])}</h2><p class="lede">${esc(x.inbox[2])}</p></div><ul class="feature-list">${x.features.map(([title,desc],i)=>`<li>${icons[i]}<div><h3>${esc(title)}</h3><p>${esc(desc)}</p></div></li>`).join("")}</ul></section>
+${legacy("intelligence")}<section class="writing" id="notes"><div class="wrap writing-grid"><div><h2>${esc(x.notes[0])}<br>${esc(x.notes[1])}</h2><p>${esc(x.notes[2])}</p><p>${esc(x.notes[3])}</p></div><figure><picture><source media="(max-width:560px)" srcset="/screens/r06-handwriting-390.png"><img src="/screens/r06-handwriting-1440.png" alt="${attr(x.notes[4])}" loading="lazy"></picture><figcaption>${esc(x.notes[4])}</figcaption></figure></div></section>
+${legacy("get")}<section id="download" class="wrap download"><div class="section-title"><h2>${esc(x.download[0])}</h2><p>${esc(x.download[1])}</p></div><div class="release"><div class="release-head"><strong>${esc(x.download[2])}</strong><span>v0.1.2-r2 / r3</span></div>${rows}<div class="release-foot">${esc(x.download[5])}：<a href="${attr(c.downloads.cli)}">${esc(x.download[6])}</a> · ${esc(x.download[7])} <a href="${attr(c.downloads.sums)}">r2</a> / <a href="${attr(c.downloads.androidSums)}">r3</a>.</div><details><summary>${esc(x.download[8])}</summary>${c.installation.map(d=>`<p>${esc(d)}</p>`).join("")}</details></div></section>
+${legacy("free")}${legacy("pricing")}<section class="wrap pricing" id="price"><div><h2>${esc(x.pricing[0])}</h2><p>${esc(x.pricing[1])}</p><p class="note">${esc(x.pricing[2])} <a href="mailto:${attr(f.email)}?subject=Virgo%20business%20license">${esc(x.pricing[3])}</a></p></div><div class="support"><h3>${esc(x.pricing[4])}</h3><p>${esc(x.pricing[5])}</p><details class="sponsor"><summary>${esc(x.pricing[6])}</summary><ul class="tiers">${tiers}</ul><p>${esc(c.sponsor.channels)}</p><p role="status" class="sponsor-msg" data-sponsor-msg hidden></p></details></div></section></main>
+<footer><div class="wrap footer-grid"><div><div class="footer-brand">Sumery · Virgo</div><p>${esc(f.owner)} · ${esc(x.footer[3])}</p></div><div class="footer-links"><a href="https://sumery.apikv.com/">${esc(x.footer[0])}</a><a href="https://github.com/lens077/ToDo">GitHub</a><a href="/privacy/${lang}/">${esc(x.footer[1])}</a><a href="mailto:${attr(f.email)}">${esc(x.footer[2])}</a></div><p>${esc(x.footer[4])}</p></div><p class="footer-legal">${esc(c.legalNote)} · <a href="${attr(f.icp.href)}">${esc(f.icp.text)}</a> · <a href="${attr(f.police.href)}">${esc(f.police.text)}</a></p></footer></body></html>`;
 }
-
 /**
  * privacy page: a small standalone page linked from the footer. Rendered per
  * language by build.mjs into privacy/<lang>/index.html.
