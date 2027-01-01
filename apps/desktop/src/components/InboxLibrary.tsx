@@ -50,12 +50,12 @@ export function InboxLibrary({
     [deleting, setDeleting] = React.useState<ReadingArticle | null>(null),
     [date, setDate] = React.useState(false),
     [menu, setMenu] = React.useState(''),
-    [online, setOnline] = React.useState(navigator.onLine),
     [paused, setPaused] = React.useState(
       () => localStorage.getItem('virgo.reading.queue-paused') === '1',
     ),
     [searchIcon, setSearchIcon] = React.useState(false),
     [expand, setExpand] = React.useState(false);
+  const online=model.online;
   const [shelfError, setShelfError] = React.useState('');
   const bar = React.useRef<HTMLDivElement>(null),
     fixed = React.useRef<HTMLDivElement>(null),
@@ -63,20 +63,15 @@ export function InboxLibrary({
     del = React.useRef<HTMLDialogElement>(null);
   React.useEffect(() => {
     const folders = () => setItems(shelves()),
-      changed = () => setPrefs(preferences()),
-      net = () => setOnline(navigator.onLine);
+      changed = () => setPrefs(preferences());
     window.addEventListener('virgo:shelves', folders);
     void refreshShelves().catch(() =>
       setShelfError('读取本机目录失败，请重新打开收件箱。'),
     );
     window.addEventListener('virgo:library-view', changed);
-    window.addEventListener('online', net);
-    window.addEventListener('offline', net);
     return () => {
       window.removeEventListener('virgo:shelves', folders);
       window.removeEventListener('virgo:library-view', changed);
-      window.removeEventListener('online', net);
-      window.removeEventListener('offline', net);
     };
   }, []);
   React.useLayoutEffect(() => {

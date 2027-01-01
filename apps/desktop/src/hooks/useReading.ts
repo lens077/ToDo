@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isAndroidRuntime } from '../lib/platform';
 import {
   filterArticles,
   normalizeInputUrl,
@@ -39,6 +40,7 @@ export interface BatchError {
 export type InboxKindFilter = 'all' | 'article' | 'note';
 
 export function useReading() {
+  const [online,setOnline]=React.useState(()=>!isAndroidRuntime() && navigator.onLine);
   const [articles, setArticles] = React.useState<ReadingArticle[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
@@ -113,20 +115,33 @@ export function useReading() {
     // has an observer. On registration failure, pending-reader reconciliation
     // below still rechecks the authoritative store.
     let transitions = Promise.resolve();
+    let lastEnabled:boolean|undefined;
+    let checking=false;
     const updateNetwork = () => {
+      if(checking)return; checking=true;
       // Serialize rapid offline/online and pause events before draining.
       transitions = transitions.then(async () => {
         if (cancelled) return;
-        const enabled = navigator.onLine !== false && localStorage.getItem('virgo.reading.queue-paused') !== '1';
-        await reading.setParseEnabled(enabled);
-        if (enabled && !cancelled) await reading.resumePending();
-      }).catch(() => {});
+        const available=await reading.networkOnline();
+        if(cancelled)return;
+        setOnline(available);
+        const enabled = available && localStorage.getItem('virgo.reading.queue-paused') !== '1';
+        if(enabled !== lastEnabled){
+          await reading.setParseEnabled(enabled);
+          lastEnabled=enabled;
+          if (enabled && !cancelled) await reading.resumePending();
+        }
+      }).catch(() => {}).finally(()=>{checking=false;});
     };
     window.addEventListener('online', updateNetwork);
     window.addEventListener('offline', updateNetwork);
     window.addEventListener('virgo:queue-change', updateNetwork);
+    const checkTimer=isAndroidRuntime()?window.setInterval(updateNetwork,2000):undefined;
+    document.addEventListener('visibilitychange',updateNetwork);
     void ready.then(updateNetwork);
     return () => {
+      if(checkTimer!==undefined)clearInterval(checkTimer);
+      document.removeEventListener('visibilitychange',updateNetwork);
       cancelled = true;
       window.removeEventListener('online', updateNetwork);
       window.removeEventListener('offline', updateNetwork);
@@ -217,8 +232,8 @@ export function useReading() {
     }
   }, []);
 
-  const addBatch = React.useCallback(async (urls: string[], route: ReadingNetworkRoute = 'auto'): Promise<void> => {
-    if (urls.length === 0) return;
+  const addBatch = React.useCallback(async (urls: string[], route: ReadingNetworkRoute = 'auto'): Promise<BatchError[]> => {
+    if (urls.length === 0) return [];
     setBatchErrors([]);
     setBatch({ running: true, total: urls.length, done: 0, ok: 0, failed: 0, current: urls[0] });
     const added: ReadingArticle[] = [];
@@ -233,7 +248,7 @@ export function useReading() {
     setArticles((current) => {
       const fresh = new Set(added.map((article) => article.id));
       // 后加入的 added_at 更大，排在前面。
-      return [...added.slice().reverse(), ...current.filter((article) => !fresh.has(article.id))];
+      return [...new Map(added.map(article => [article.id, article])).values()].reverse().concat(current.filter(article => !fresh.has(article.id)));
     });
     setBatchErrors(failures);
     setBatch({
@@ -244,6 +259,7 @@ export function useReading() {
       failed: failures.length,
       current: null,
     });
+    return failures;
   }, []);
 
   /** 秒回：先把链接放进列表，正文由 Rust 后台抓取，解析状态随事件更新。 */
@@ -453,6 +469,7 @@ export function useReading() {
   const badge = React.useMemo(() => unfinishedCount(articles), [articles]);
 
   return {
+    online,
     articles,
     visible,
     badge,

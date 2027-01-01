@@ -393,19 +393,24 @@ pub enum ReadingNetworkRoute {
     #[default]
     Auto,
     Proxy,
+    Fallback,
+    Direct,
 }
 impl ReadingNetworkRoute {
     fn stored(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Proxy => "proxy",
+            Self::Fallback => "fallback",
+            Self::Direct => "direct",
         }
     }
     fn from_stored(value: &str) -> Self {
-        if value == "proxy" {
-            Self::Proxy
-        } else {
-            Self::Auto
+        match value {
+            "proxy" => Self::Proxy,
+            "fallback" => Self::Fallback,
+            "direct" => Self::Direct,
+            _ => Self::Auto,
         }
     }
 }
@@ -925,12 +930,12 @@ impl ReadingStore {
         let url = normalize_url(url)?;
         if let Some(existing) = self.find_by_url(&url)? {
             let detail = self.get(&existing)?;
-            if route == ReadingNetworkRoute::Proxy {
+            if route != ReadingNetworkRoute::Auto {
                 if detail.article.parse_status == "pending"
                     && self.queued_route(&existing)? != route
                 {
                     return Err(Error::ReadingFetch(
-                        "这篇文章正在直连解析，请等待结束后选择代理解析。".into(),
+                        "这篇文章正在按另一网络策略解析，请等待结束后重试。".into(),
                     ));
                 }
                 if detail.article.parse_status == "failed" {
@@ -2917,6 +2922,7 @@ fn fetch_page(url: &str) -> Result<FetchedPage> {
 
 enum PageFailure {
     Timeout,
+    Connection(String),
     Other(String),
 }
 
@@ -2978,6 +2984,7 @@ struct PageNetwork {
     client: reqwest::blocking::Client,
     deadline: Instant,
     via_proxy: bool,
+    allow_image_fallback: bool,
 }
 
 fn proxy_unconfigured() -> Error {
@@ -3004,6 +3011,7 @@ fn page_network(
         client,
         deadline,
         via_proxy,
+        allow_image_fallback: !via_proxy,
     })
 }
 
@@ -3012,9 +3020,9 @@ fn proxy_page_error(failure: PageFailure) -> Error {
         PageFailure::Timeout => {
             Error::ReadingFetch("代理解析超时，请确认代理已启动且地址正确。".into())
         }
-        PageFailure::Other(message) => Error::ReadingFetch(format!(
-            "代理解析失败：{message}。请检查代理是否已启动、地址是否正确。"
-        )),
+        PageFailure::Other(message) | PageFailure::Connection(message) => Error::ReadingFetch(
+            format!("代理解析失败：{message}。请检查代理是否已启动、地址是否正确。"),
+        ),
     }
 }
 
@@ -3031,13 +3039,23 @@ fn fetch_page_on_route(
             fetch_page_once(url, &network.client, network.deadline).map_err(proxy_page_error)?;
         return Ok((page, network));
     }
-    let direct = page_network(settings, budget, false)?;
+    let mut direct = page_network(settings, budget, false)?;
+    direct.allow_image_fallback = route == ReadingNetworkRoute::Auto;
     match fetch_page_once(url, &direct.client, direct.deadline) {
         Ok(page) => Ok((page, direct)),
-        Err(PageFailure::Other(message)) => Err(Error::ReadingFetch(message)),
-        Err(PageFailure::Timeout) => {
-            let label = format!("直连解析超时（{} 秒）", settings.timeout_secs);
-            if !settings.proxy_on_timeout {
+        Err(failure) => {
+            let label = match failure {
+                PageFailure::Other(message) => return Err(Error::ReadingFetch(message)),
+                PageFailure::Connection(message) if route != ReadingNetworkRoute::Fallback => {
+                    return Err(Error::ReadingFetch(message))
+                }
+                PageFailure::Connection(message) => message,
+                PageFailure::Timeout => format!("直连解析超时（{} 秒）", settings.timeout_secs),
+            };
+            if route == ReadingNetworkRoute::Direct {
+                return Err(Error::ReadingFetch(format!("{label}。当前策略仅直连。")));
+            }
+            if route == ReadingNetworkRoute::Auto && !settings.proxy_on_timeout {
                 return Err(Error::ReadingFetch(format!(
                     "{label}。请检查网络或在设置 → 文章解析中开启代理重试。"
                 )));
@@ -3055,6 +3073,36 @@ fn fetch_page_on_route(
             Ok((page, proxy))
         }
     }
+}
+
+// Retry only concrete transport errors, never TLS certificate, redirect,
+// HTTP response, or validation failures. The original URL validation remains
+// the same before either attempt.
+fn retryable_connection(error: &reqwest::Error) -> bool {
+    use std::error::Error as _;
+    use std::io::ErrorKind;
+    if !error.is_connect() {
+        return false;
+    }
+    let mut cause = error.source();
+    while let Some(current) = cause {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NotConnected
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::TimedOut
+            ) {
+                return true;
+            }
+        }
+        cause = current.source();
+    }
+    false
 }
 
 fn fetch_page_once(
@@ -3082,6 +3130,8 @@ fn fetch_page_once(
     let classify = |error: reqwest::Error| {
         if error.is_timeout() || remaining(deadline).is_none() {
             PageFailure::Timeout
+        } else if retryable_connection(&error) {
+            PageFailure::Connection(fetch_failure_message(url, error.without_url()))
         } else {
             PageFailure::Other(fetch_failure_message(url, error.without_url()))
         }
@@ -5146,7 +5196,7 @@ fn localize_images_on_route(
         };
         &fallback_client
     };
-    let allow_image_fallback = !network.is_some_and(|network| network.via_proxy);
+    let allow_image_fallback = network.is_none_or(|network| network.allow_image_fallback);
     let mut seen: HashSet<String> = HashSet::new();
     let mut downloads: Vec<(String, String)> = Vec::new();
     for captures in pattern.captures_iter(content_html) {
@@ -5208,7 +5258,7 @@ fn localize_cover(
         page_url,
         image_dir,
         "cover",
-        (!network.is_some_and(|network| network.via_proxy)).then_some(proxy),
+        (network.is_none_or(|network| network.allow_image_fallback)).then_some(proxy),
         deadline,
     )
 }
@@ -5731,6 +5781,127 @@ mod reading_network_tests {
         .contains("尚未配置代理地址"));
         assert_eq!(
             direct.accept().err().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn explicit_batch_routes_persist_and_deduplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path());
+        for (n, route) in [
+            ReadingNetworkRoute::Fallback,
+            ReadingNetworkRoute::Proxy,
+            ReadingNetworkRoute::Direct,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let url = format!("https://example.invalid/{n}");
+            let id = store
+                .add_pending_with_route(&url, route)
+                .unwrap()
+                .article
+                .id;
+            assert_eq!(
+                store
+                    .add_pending_with_route(&url, route)
+                    .unwrap()
+                    .article
+                    .id,
+                id
+            );
+            assert_eq!(
+                ReadingStore::new(dir.path()).queued_route(&id).unwrap(),
+                route
+            );
+            assert!(store
+                .add_pending_with_route(
+                    &url,
+                    if route == ReadingNetworkRoute::Direct {
+                        ReadingNetworkRoute::Proxy
+                    } else {
+                        ReadingNetworkRoute::Direct
+                    }
+                )
+                .is_err());
+            assert!(store
+                .add_pending_with_route("http://127.0.0.1/private", route)
+                .is_err());
+        }
+        assert_eq!(store.list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn explicit_fallback_retries_connection_once_even_when_default_is_off() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let (proxy, handle) = listener(Duration::ZERO, OK);
+        let settings = ReadingNetworkSettings {
+            proxy_url: proxy,
+            proxy_on_timeout: false,
+            ..Default::default()
+        };
+        let count = std::cell::Cell::new(0);
+        let result = fetch_page_on_route(
+            &origin,
+            &settings,
+            Duration::from_secs(1),
+            ReadingNetworkRoute::Fallback,
+            || count.set(count.get() + 1),
+        )
+        .unwrap();
+        assert!(result.1.via_proxy);
+        assert_eq!(count.get(), 1);
+        assert!(handle.join().unwrap().contains("GET http://"));
+    }
+
+    #[test]
+    fn explicit_direct_and_policy_errors_do_not_touch_proxy() {
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let settings = ReadingNetworkSettings {
+            proxy_url: format!("http://{}", proxy.local_addr().unwrap()),
+            proxy_on_timeout: true,
+            ..Default::default()
+        };
+        let (origin, h) = listener(Duration::from_millis(180), OK);
+        let err = fetch_page_on_route(
+            &origin,
+            &settings,
+            Duration::from_millis(50),
+            ReadingNetworkRoute::Direct,
+            || panic!("unexpected proxy"),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("仅直连"));
+        h.join().unwrap();
+        let (origin, h) = listener(Duration::ZERO, UNAVAILABLE);
+        let err = fetch_page_on_route(
+            &origin,
+            &settings,
+            Duration::from_secs(1),
+            ReadingNetworkRoute::Fallback,
+            || panic!("unexpected proxy"),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("HTTP 503"));
+        h.join().unwrap();
+        let (origin,h)=listener(Duration::ZERO,b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assert!(fetch_page_on_route(
+            &origin,
+            &settings,
+            Duration::from_secs(1),
+            ReadingNetworkRoute::Fallback,
+            || panic!("unexpected proxy")
+        )
+        .is_err());
+        h.join().unwrap();
+        assert_eq!(
+            proxy.accept().err().unwrap().kind(),
             std::io::ErrorKind::WouldBlock
         );
     }

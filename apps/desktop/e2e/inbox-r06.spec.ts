@@ -177,7 +177,9 @@ for (const width of [390, 1440])
       .first();
     await middle.click();
     await tool.click();
-    await draw(0.3);
+    await draw(0.06);
+    const yCoordinates=await page.locator('edgeless-editor').evaluate((el:any)=>el.doc.getBlocksByFlavour('affine:surface')[0].model.elementModels[0].points.map((p:number[])=>p[1]));
+    expect(Math.max(...yCoordinates)-Math.min(...yCoordinates)).toBeGreaterThan(5);
     await page.getByRole('button', { name: '返回编辑', exact: true }).click();
     const image = page.locator('affine-image[data-virgo-ink-block=true]');
     await expect(image).toHaveCount(1);
@@ -364,4 +366,17 @@ test('打开原文、复制全文与真实导出记录的路径契约', async ({
   await expect
     .poll(() => page.evaluate(() => (window as any).__copied))
     .toBe('/exports/test/article.html');
+});
+
+test('平板统计只计算可读文章，不把随记算作未读',async({page})=>{
+  await page.setViewportSize({width:768,height:1024});
+  await page.goto('/');
+  const stats=page.locator('.inbox-stats');
+  const before=(await stats.textContent())!;
+  await page.getByRole('button',{name:'随记',exact:true}).click();
+  await page.getByRole('button',{name:'新建随记'}).click();
+  await page.locator('#inline-capture-text').fill('用于验收未读计数的合成随记');
+  await page.getByRole('button',{name:'存入随记',exact:true}).click();
+  await page.getByRole('navigation',{name:'主要视图'}).getByRole('button',{name:'收件箱'}).click();
+  await expect(stats).toHaveText(before);
 });
