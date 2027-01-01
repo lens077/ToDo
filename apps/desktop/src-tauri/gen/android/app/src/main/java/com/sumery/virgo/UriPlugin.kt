@@ -9,6 +9,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -101,6 +103,16 @@ class UriPlugin(private val host: Activity) : Plugin(host) {
 
   // ---------------------------------------------------------------------------
   // 文件导入（既有能力）
+
+  // INTERNET describes a network that can route internet traffic. Do not
+  // require VALIDATED: a user-configured LAN proxy can work without Google's probe.
+  @Command
+  fun networkOnline(invoke: Invoke) {
+    val manager = host.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities)
+    val online = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    invoke.resolve(JSObject().apply { put("online", online) })
+  }
 
   @Command
   fun read(invoke: Invoke) {

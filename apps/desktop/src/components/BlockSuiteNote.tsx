@@ -325,7 +325,11 @@ export function BlockSuiteNote(props:Props){
    if(props.mode==='pen'){
     const gfx=getGfx();if(!gfx)return;
     const z=Math.min(1.8,Math.max(.25,Math.min((stage.current!.clientWidth-25)/800,(stage.current!.clientHeight-25)/365)));
-    gfx.viewport.setViewport(z,[400,Math.max(182.5,Math.min(3913.5,Math.max(0,...strokes.current.flatMap(s=>s.points.map(p=>p[1])))-90))],false);setZoom(z);paint(strokes.current);
+    const visibleHalf=stage.current!.clientHeight/(2*z);
+    const maxY=mediaId.current?4096:365;
+    const half=Math.min(maxY/2,visibleHalf);
+    const center=Math.max(half,Math.min(maxY-half,Math.max(0,...strokes.current.flatMap(s=>s.points.map(p=>p[1])))-90));
+    gfx.viewport.setViewport(z,[400,center],false);setZoom(z);paint(strokes.current);
    }
   })().catch(()=>{if(!cancelled)setFailed('编辑器初始化失败。');});
   return()=>{cancelled=true;selectionSub?.dispose();ed.remove();};

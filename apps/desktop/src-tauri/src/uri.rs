@@ -228,3 +228,18 @@ pub async fn share_saved_article(article_id: &str, receipt_id: &str) -> Result<(
         .map(|_| ())
         .map_err(|e| format!("分享文章包失败：{e}"))
 }
+
+/// Synchronous native connection snapshot. Call from a blocking worker only.
+#[cfg(target_os = "android")]
+pub fn network_online() -> bool {
+    #[derive(serde::Deserialize)]
+    struct NetworkStatus {
+        online: bool,
+    }
+    bridge::handle()
+        .and_then(|h| {
+            h.run_mobile_plugin::<NetworkStatus>("networkOnline", serde_json::json!({}))
+                .map_err(|e| e.to_string())
+        })
+        .is_ok_and(|s| s.online)
+}

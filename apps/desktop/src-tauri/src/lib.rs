@@ -1146,6 +1146,7 @@ pub fn run() {
             reading::reading_quick_add,
             reading::reading_retry_parse,
             reading::reading_set_parse_enabled,
+            reading::reading_network_online,
             reading::reading_resume_pending,
             reading::reading_clipboard_text,
             sync_watch::reading_sync_watch_start,

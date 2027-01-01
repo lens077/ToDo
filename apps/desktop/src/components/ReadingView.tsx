@@ -1,5 +1,6 @@
 import { InboxLibrary } from './InboxLibrary';
 import * as React from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import type { ReadingModel } from '../hooks/useReading';
 import {
   BATCH_SCOPE_LABEL,
@@ -36,12 +37,39 @@ import {
 import { authBridge } from '../lib/auth';
 
 export function ReadingView({model}:{model:ReadingModel}) {
-  const [online,setOnline] = React.useState(navigator.onLine);
-  React.useEffect(()=>{ const update=()=>setOnline(navigator.onLine);window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};},[]);
+  const online=model.online;
   const [draft, setDraft] = React.useState('');
   const [networkRoute, setNetworkRoute] = React.useState<ReadingNetworkRoute>('auto');
+  const [proxyChecking,setProxyChecking] = React.useState(false);
+  const [proxyError,setProxyError] = React.useState('');
+  const saving = React.useRef(false);
+  const linkBusy = model.adding || model.batch.running || proxyChecking;
+  async function withSave(route: ReadingNetworkRoute, action: () => Promise<void>) {
+    if (saving.current || linkBusy) return;
+    saving.current = true;
+    setProxyError('');
+    setProxyChecking(true);
+    try {
+      if (route === 'proxy' || route === 'fallback') {
+        const address = isTauriRuntime()
+          ? (await invoke<{proxy_url:string}>('reading_network_settings')).proxy_url
+          : (JSON.parse(localStorage.getItem('todo.reading-network-preview.v1') || '{}').proxy_url ?? 'http://127.0.0.1:7890');
+        if (!address?.trim()) {
+          setProxyError('尚未配置代理地址，请在设置 → 文章解析中填写。链接未丢失。');
+          return;
+        }
+      }
+      await action();
+    } catch {
+      setProxyError('保存未完成，请检查文章网络设置后重试。');
+    } finally {
+      saving.current = false;
+      setProxyChecking(false);
+    }
+  }
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [batchOpen, setBatchOpen] = React.useState(false);
+  const [batchRoute,setBatchRoute] = React.useState<ReadingNetworkRoute>('fallback');
   const [batchScope, setBatchScope] = React.useState<BatchScope>('all');
   const [batchDraft, setBatchDraft] = React.useState('');
   const [clipboard, setClipboard] = React.useState<ClipboardCandidate | null>(null);
@@ -75,7 +103,7 @@ export function ReadingView({model}:{model:ReadingModel}) {
   // 「从浏览器保存」是桌面交互（连弹两个 prompt 拿 URL 与 outerHTML）；
   // Android/iOS WebView 上会弹原生 prompt（验收截图 2026-11-21），移动端隐藏。
   const isMobilePlatform = /android|iphone|ipad/i.test(navigator.userAgent);
-  const counts = React.useMemo(() => countByState(model.articles), [model.articles]);
+  const counts = React.useMemo(() => countByState(model.articles.filter(article=>article.kind==='article' && !['pending','failed'].includes(article.parse_status))), [model.articles]);
   const kindCounts = React.useMemo(
     () => ({
       article: model.articles.filter((article) => article.kind === 'article').length,
@@ -111,32 +139,38 @@ export function ReadingView({model}:{model:ReadingModel}) {
     setClipboard(null);
   };
 
-  const importClipboard = async () => {
+  const importClipboard = (route = networkRoute) => withSave(route, async () => {
     if (!clipboard) return;
-    markClipboardHandled(clipboard.fingerprint);
     const urls = clipboard.urls;
+    if (urls.length === 1 && !await model.add(urls[0], route)) return;
+    if (urls.length > 1) {
+      const failures = await model.addBatch(urls, route);
+      if (failures.length) {
+        setClipboard({...clipboard, urls:failures.map(f => f.url)});
+        setProxyError(`未保存 ${failures.length} 条链接：${failures[0].message}`);
+        return;
+      }
+    }
+    markClipboardHandled(clipboard.fingerprint);
     setClipboard(null);
-    if (urls.length === 1) await model.add(urls[0], networkRoute);
-    else await model.addBatch(urls, networkRoute);
-  };
+  });
 
-  const submit = async () => {
-    if (model.adding || model.batch.running || !draft.trim()) return;
-    // 一次粘进多条（多行会被输入框折成空格）：逐条入队，而不是拼成一条坏链接。
+  const submit = (route = networkRoute) => withSave(route, async () => {
+    if (!draft.trim()) return;
     const pasted = extractBatchUrls(draft, 'all');
     if (pasted.length > 1) {
-      setDraft('');
+      const failures = await model.addBatch(pasted, route);
+      setDraft(failures.map(f => f.url).join(' '));
+      if (failures.length) setProxyError(`未保存 ${failures.length} 条链接：${failures[0].message}`);
       inputRef.current?.focus();
-      await model.addBatch(pasted, networkRoute);
       return;
     }
-    // A′ 分流：识别出链接 → 文章（后台解析）；其余文本 → 随记（Markdown 直存）。
-    const saved = await model.add(detectedUrl || draft, networkRoute);
+    const saved = await model.add(detectedUrl || draft, route);
     if (saved) {
       setDraft('');
       inputRef.current?.focus();
     }
-  };
+  });
 
   /** A′ 工具行「打开文件」：dialog 选本地文件 → 导入管线（html/md 文章、txt 随记）。 */
   const openLocalFile = async () => {
@@ -192,15 +226,20 @@ export function ReadingView({model}:{model:ReadingModel}) {
           placeholder="粘贴文章链接"
           aria-label="文章链接"
           value={draft}
-          disabled={model.adding}
+          disabled={linkBusy}
           onChange={(event) => {
             setDraft(event.target.value);
+            setProxyError('');
             if (model.addError) model.clearAddError();
           }}
         />
-        <button type="submit" className="solid-action" disabled={model.adding || !draft.trim()}>
-          {model.adding ? '保存中…' : '保存链接'}
-        </button>
+        <div className="inbox-link-actions">
+          <button type="button" className="inbox-add__tool direct-proxy-action" disabled={linkBusy || !isLinkDraft} onClick={() => void submit('proxy')} title="只通过已配置的代理解析，不等待直连">代理保存</button>
+          <button type="submit" className="solid-action" disabled={linkBusy || !draft.trim()}>
+            {model.adding ? '保存中…' : '保存链接'}
+          </button>
+        </div>
+        {proxyError && !batchOpen && <p className="reading-add__error inbox-add__alert" role="alert">{proxyError}</p>}
         <div className="inbox-add__foot">
           <span
             className={`inbox-hint${draft.trim() ? (isLinkDraft ? ' is-link' : ' is-note') : ''}`}
@@ -212,7 +251,7 @@ export function ReadingView({model}:{model:ReadingModel}) {
           {(isLinkDraft || batchOpen || clipboard) && (
             <label className="reading-route-choice">
               <span>文章网络</span>
-              <select aria-label="文章导入网络" value={networkRoute} disabled={model.adding || model.batch.running}
+              <select aria-label="文章导入网络" value={networkRoute} disabled={linkBusy}
                 onChange={event => setNetworkRoute(event.target.value as ReadingNetworkRoute)}>
                 <option value="auto">优先直连</option>
                 <option value="proxy">直接代理</option>
@@ -250,6 +289,16 @@ export function ReadingView({model}:{model:ReadingModel}) {
             rows={5}
             disabled={model.batch.running}
           />
+          <label className="reading-batch__strategy">
+            <span>导入策略</span>
+            <select aria-label="批量导入策略" value={batchRoute} disabled={linkBusy}
+              onChange={event=>{setBatchRoute(event.target.value as ReadingNetworkRoute);setProxyError('');}}>
+              <option value="fallback">优先直连，连接失败或超时走代理</option>
+              <option value="proxy">全部代理</option>
+              <option value="direct">仅直连</option>
+            </select>
+          </label>
+          {proxyError && <p className="reading-add__error" role="alert">{proxyError}</p>}
           <div className="reading-batch__row" role="group" aria-label="导入范围">
             {(Object.keys(BATCH_SCOPE_LABEL) as BatchScope[]).map((scope) => (
               <button
@@ -268,10 +317,11 @@ export function ReadingView({model}:{model:ReadingModel}) {
             <span className="reading-batch__spacer" />
             <button
               type="button"
-              disabled={batchUrls.length === 0 || model.batch.running}
-              onClick={() => void model.addBatch(batchUrls, networkRoute).then(() => {
-                setBatchDraft('');
-                setBatchOpen(false);
+              disabled={batchUrls.length === 0 || linkBusy}
+              onClick={() => void withSave(batchRoute,async()=>{
+                const failures=await model.addBatch(batchUrls,batchRoute);
+                setBatchDraft(failures.map(f=>f.url).join('\n'));
+                if(!failures.length)setBatchOpen(false);
               })}
             >
               {model.batch.running ? '正在放入列表…' : '导入'}
@@ -311,10 +361,11 @@ export function ReadingView({model}:{model:ReadingModel}) {
             )}
           </span>
           <span className="reading-clipboard__actions">
-            <button type="button" className="text-action text-action--primary" onClick={() => void importClipboard()}>
+            <button type="button" className="text-action direct-proxy-action" disabled={linkBusy} onClick={() => void importClipboard('proxy')}>代理导入</button>
+            <button type="button" className="text-action text-action--primary" disabled={linkBusy} onClick={() => void importClipboard()}>
               {clipboard.urls.length === 1 ? '导入' : '批量导入'}
             </button>
-            <button type="button" className="text-action" onClick={dismissClipboard}>
+            <button type="button" className="text-action" disabled={linkBusy} onClick={dismissClipboard}>
               忽略
             </button>
           </span>

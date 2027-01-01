@@ -35,3 +35,9 @@
 -keep class com.sumery.virgo.PublishTreeArgs { *; }
 -keep class com.sumery.virgo.OpenDocumentArgs { *; }
 -keepattributes RuntimeVisibleAnnotations
+
+# Native Tauri mobile.rs obtains this generated method by JNI name; the R06
+# optimized release removed it, causing NoSuchMethodError on physical tablet.
+-keep class com.sumery.virgo.TauriActivity {
+    public app.tauri.plugin.PluginManager getPluginManager();
+}

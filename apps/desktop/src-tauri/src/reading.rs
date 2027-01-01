@@ -122,6 +122,23 @@ static PARSE_GATE: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
 // device is online. Persist first; let the first connectivity signal drain.
 static PARSE_ENABLED: AtomicBool = AtomicBool::new(false);
 
+fn native_connection_online() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        crate::uri::network_online()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+#[tauri::command]
+pub async fn reading_network_online() -> bool {
+    tauri::async_runtime::spawn_blocking(native_connection_online)
+        .await
+        .unwrap_or(false)
+}
+
 #[tauri::command]
 pub fn reading_set_parse_enabled(enabled: bool) {
     PARSE_ENABLED.store(enabled, Ordering::Release);
@@ -182,7 +199,7 @@ fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
     }
     tauri::async_runtime::spawn_blocking(move || {
         acquire_slot();
-        if !PARSE_ENABLED.load(Ordering::Acquire) {
+        if !PARSE_ENABLED.load(Ordering::Acquire) || !native_connection_online() {
             release_slot();
             active.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             return;
@@ -211,11 +228,13 @@ fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
                 status: "ok",
                 error: None,
             },
-            Err(_) if !PARSE_ENABLED.load(Ordering::Acquire) => ParsedEvent {
-                id: id.clone(),
-                status: "pending",
-                error: None,
-            },
+            Err(_) if !PARSE_ENABLED.load(Ordering::Acquire) || !native_connection_online() => {
+                ParsedEvent {
+                    id: id.clone(),
+                    status: "pending",
+                    error: None,
+                }
+            }
             Err(error) => {
                 let message = error.to_string();
                 eprintln!("reading parse failed: {id}: {message}");

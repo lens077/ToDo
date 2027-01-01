@@ -11,6 +11,7 @@
  * place. 100% is read and sticky.
  */
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { isAndroidRuntime } from "./platform";
 import type { AppSettings } from './appSettings';
 
 export interface ReadingArticle {
@@ -104,7 +105,7 @@ export function resolveExportNaming(settings: Pick<AppSettings, 'exportNaming' |
   return { prefix: '', suffix: READING_EXPORT_PRODUCT_SUFFIX };
 }
 
-export type ReadingNetworkRoute = 'auto' | 'proxy';
+export type ReadingNetworkRoute = 'auto' | 'proxy' | 'fallback' | 'direct';
 
 export interface ReadingExportResult {
   /** 主文件（包裹目录里）的绝对路径。 */
@@ -710,6 +711,13 @@ export const reading = {
   },
 
   /** 恢复被 App 重启打断的解析；返回重新入队的条数。 */
+  async networkOnline(): Promise<boolean> {
+    if (isAndroidRuntime()) {
+      try {return (await call<boolean>('reading_network_online')) === true;}
+      catch {return false;}
+    }
+    return navigator.onLine !== false;
+  },
   async setParseEnabled(enabled: boolean): Promise<void> {
     if (isTauriRuntime()) await call<void>('reading_set_parse_enabled', {enabled});
   },

@@ -653,3 +653,19 @@
 .r6-folder-overflow:has(.r6-pop) {
   z-index: 5;
 }
+
+/* The quick proxy action is independent of the network selector. */
+.inbox-link-actions { display:flex; justify-content:flex-end; gap:4px; align-items:center; }
+.inbox-link-actions button, .reading-clipboard__actions button { white-space:nowrap; min-height:44px; }
+.inbox-link-actions .direct-proxy-action { padding:0 8px; }
+@media(max-width:600px){
+  .r6-shell .inbox-add:has(.inbox-link-actions) {grid-template-columns:24px minmax(0,1fr);}
+  .inbox-link-actions {grid-column:1/-1;}
+  .r6-shell .inbox-add__foot {grid-column:1/-1;}
+  .r6-shell .reading-clipboard {margin-inline:0;}
+  .reading-clipboard__actions {margin-left:auto; flex-wrap:wrap; justify-content:flex-end; max-width:100%;}
+}
+
+.r6-shell .reading-batch {margin-inline:0; min-width:0;}
+.reading-batch__strategy {display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;}
+.reading-batch__strategy select {min-width:0; max-width:100%;flex:1; min-height:44px;color:var(--ink);background:var(--panel);border:1px solid var(--hairline);border-radius:var(--radius-control);padding:4px;}
