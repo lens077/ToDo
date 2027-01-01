@@ -4,6 +4,7 @@
 //! fresh from disk on every open. The mock keeps the same contract so E2E can
 //! exercise suggestion → confirm → read without a filesystem.
 
+import { confirmAction } from '../components/ActionDialog';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauriRuntime } from './workspace';
 
@@ -144,9 +145,10 @@ export function setKnowledgeDirty(documentPath: string | null): void {
 }
 
 /** Returns true when the caller may proceed; false when the user kept editing. */
-export function confirmDiscardKnowledgeChanges(): boolean {
+export async function confirmDiscardKnowledgeChanges(): Promise<boolean> {
   if (!dirtyDocumentPath) return true;
-  return window.confirm(`「${dirtyDocumentPath}」有未保存的修改，确定丢弃？`);
+  const path = dirtyDocumentPath;
+  return Boolean(await confirmAction('丢弃未保存的修改？', `「${path}」将保留上次保存的内容。`, '丢弃修改')) && path === dirtyDocumentPath;
 }
 
 // ── Mock state ──────────────────────────────────────────────────────────────

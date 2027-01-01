@@ -1,3 +1,4 @@
+import { confirmAction } from './ActionDialog';
 import * as React from 'react';
 import {Icon} from './Icon';
 import {reading} from '../lib/reading';
@@ -80,7 +81,7 @@ export function NoteWorkspace({id,initial,initialMode='write',readOnly=false,per
  };
  React.useEffect(()=>{if(fallback){fallbackRef.current?.focus();fallbackRef.current?.select();}},[fallback]);
  const reset=async()=>{
-  if(!window.confirm('读取已保存版本将替换当前编辑稿。是否继续？'))return;
+  if(!(await confirmAction('读取已保存版本？','当前编辑稿将被已保存版本替换。','读取版本')))return;
   try{const detail=await reading.get(id);entry.replaceWithServer(detail.markdown??'');setSource(detail.markdown??'');setRichSource(undefined);setGeneration(n=>n+1);setIssue('');setCandidate(undefined);setStructureDraft(undefined);}catch{setCopyState('读取失败，当前草稿仍保留。');}
  };
  const finish=async()=>{if(await persistAll())onClose?.();};

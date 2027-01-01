@@ -8,6 +8,7 @@
  * 「打开目录」失败（目录被移动或删除）时上报 `dir-missing`，提示条改为
  * 「重新下载」，走同一个导出流程重存一遍。
  */
+import { chooseExportDestination } from '../components/ActionDialog';
 import * as React from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauriRuntime } from '../lib/readingSync';
@@ -58,7 +59,9 @@ export function useArticleExport(onNotice: (notice: ExportNotice) => void) {
         // 命名在点击时取当前设置：产品后缀（默认）/ 仅标题 / 自定义前后缀。
         const naming = resolveExportNaming(currentAppSettings());
         if (isAndroidRuntime()) {
-          const result = await reading.exportArticleMobile(articleId, format, naming, route);
+          const destination = await chooseExportDestination();
+          if (!destination) return;
+          const result = await reading.exportArticleMobile(articleId, format, naming, destination, route);
           recordExport({
             articleId,
             path: result.path,

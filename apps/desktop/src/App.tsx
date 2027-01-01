@@ -653,8 +653,8 @@ export function App() {
       {settingsOpen && (
         <SettingsDialog slim={slim}
           activeView={activeView}
-          onChangeView={(view) => {
-            if (view !== 'workspaces' && !confirmDiscardKnowledgeChanges()) return;
+          onChangeView={async (view) => {
+            if (view !== 'workspaces' && !(await confirmDiscardKnowledgeChanges())) return;
             setActiveView(view);
           }}
           initialSection={settingsSection}

@@ -70,24 +70,20 @@ test.describe('知识文档编辑', () => {
     await expect(page.locator('.ws-project')).toHaveCount(2);
 
     // Switching documents asks first; dismissing keeps the buffer.
-    page.once('dialog', async (dialog) => {
-      expect(dialog.message()).toContain('未保存的修改');
-      await dialog.dismiss();
-    });
     await page.locator('.ws-doc', { hasText: 'notes.md' }).locator('.ws-doc__open').click();
+    await expect(page.locator('.action-dialog')).toContainText('未保存的修改');
+    await page.locator('.action-dialog').getByRole('button', { name: '取消', exact: true }).click();
     await expect(editor).toHaveValue('# 演示项目\n\n未保存的修改\n');
 
     // Switching projects asks too.
-    page.once('dialog', async (dialog) => {
-      expect(dialog.message()).toContain('未保存的修改');
-      await dialog.dismiss();
-    });
     await page.locator('.ws-project').nth(1).getByRole('button', { name: /档案/ }).click();
+    await expect(page.locator('.action-dialog')).toContainText('未保存的修改');
+    await page.locator('.action-dialog').getByRole('button', { name: '取消', exact: true }).click();
     await expect(editor).toBeVisible();
 
     // Accepting discards the buffer and opens the requested document.
-    page.once('dialog', (dialog) => dialog.accept());
     await page.locator('.ws-doc', { hasText: 'notes.md' }).locator('.ws-doc__open').click();
+    await page.locator('.action-dialog').getByRole('button', { name: '丢弃修改', exact: true }).click();
     await expect(page.getByTestId('knowledge-editor')).toHaveCount(0);
     await expect(page.getByTestId('knowledge-reader')).toContainText('随手记');
   });
@@ -149,8 +145,8 @@ test.describe('知识文档编辑', () => {
       diff.locator('.ws-diff__row--added', { hasText: '目标与范围' }),
     ).toHaveCount(1);
 
-    page.once('dialog', (dialog) => dialog.accept());
     await history.getByRole('button', { name: '恢复' }).click();
+    await page.locator('.action-dialog').getByRole('button', { name: '恢复版本', exact: true }).click();
     await expect(page.getByTestId('knowledge-reader')).toContainText('目标与范围');
     await expect(page.getByTestId('knowledge-reader')).not.toContainText('改过的目标');
   });
@@ -167,11 +163,9 @@ test.describe('知识文档编辑', () => {
 
     // Metadata edits participate in leave protection just like the source editor.
     await section.getByLabel('元数据 description').fill('新的说明');
-    page.once('dialog', async (dialog) => {
-      expect(dialog.message()).toContain('未保存的修改');
-      await dialog.dismiss();
-    });
     await page.locator('.ws-doc', { hasText: 'notes.md' }).locator('.ws-doc__open').click();
+    await expect(page.locator('.action-dialog')).toContainText('未保存的修改');
+    await page.locator('.action-dialog').getByRole('button', { name: '取消', exact: true }).click();
     await expect(section.getByLabel('元数据 description')).toHaveValue('新的说明');
 
     await section.getByRole('button', { name: '保存元数据' }).click();
