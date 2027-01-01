@@ -1,4 +1,5 @@
 import { InboxLibrary } from './InboxLibrary';
+import { requestBrowserPage } from './ActionDialog';
 import * as React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ReadingModel } from '../hooks/useReading';
@@ -185,11 +186,8 @@ export function ReadingView({model}:{model:ReadingModel}) {
   };
 
   const importCurrentBrowserPage = async () => {
-    const url = window.prompt('粘贴浏览器当前页面的 URL');
-    if (!url) return;
-    const html = window.prompt('粘贴浏览器复制的页面 HTML（开发者工具中复制 outerHTML）');
-    if (!html) return;
-    await model.importBrowserPage(url, html);
+    const page = await requestBrowserPage();
+    if (page) await model.importBrowserPage(page.url,page.html);
   };
 
   return (

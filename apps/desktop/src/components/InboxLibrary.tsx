@@ -1,4 +1,5 @@
 import { InboxShelfRail } from './InboxShelfRail';
+import { confirmAction } from './ActionDialog';
 import * as React from 'react';
 import type { ReadingModel } from '../hooks/useReading';
 import { MobileSavedActions } from './MobileSavedActions';
@@ -47,7 +48,6 @@ export function InboxLibrary({
     [from, setFrom] = React.useState(''),
     [to, setTo] = React.useState('');
   const [picker, setPicker] = React.useState<string | null>(null),
-    [deleting, setDeleting] = React.useState<ReadingArticle | null>(null),
     [date, setDate] = React.useState(false),
     [menu, setMenu] = React.useState(''),
     [paused, setPaused] = React.useState(
@@ -59,8 +59,7 @@ export function InboxLibrary({
   const [shelfError, setShelfError] = React.useState('');
   const bar = React.useRef<HTMLDivElement>(null),
     fixed = React.useRef<HTMLDivElement>(null),
-    input = React.useRef<HTMLInputElement>(null),
-    del = React.useRef<HTMLDialogElement>(null);
+    input = React.useRef<HTMLInputElement>(null);
   React.useEffect(() => {
     const folders = () => setItems(shelves()),
       changed = () => setPrefs(preferences());
@@ -89,9 +88,6 @@ export function InboxLibrary({
   React.useEffect(() => {
     if (expand) input.current?.focus();
   }, [expand]);
-  React.useEffect(() => {
-    if (deleting) del.current?.showModal();
-  }, [deleting]);
   React.useEffect(() => {
     if (!menu && !date) return;
     const close = (e: PointerEvent) => {
@@ -144,15 +140,14 @@ export function InboxLibrary({
   const retry = async () => {
     for (const a of failed) await model.retryParse(a.id);
   };
-  const erase = async () => {
-    if (!deleting) return;
-    const id = deleting.id;
+  const erase = async (article:ReadingArticle) => {
+    if(!(await confirmAction("删除这篇文章？",`从本机阅读库移除「${article.title}」及其标记。已导出的文件不受影响。`,"删除")))return;
+    const id = article.id;
     if (await model.remove(id)) {
       clearExportRecord(id);
       await articleRemovedFromShelves(id).catch(() =>
         setShelfError('目录未刷新，请重新打开收件箱。'),
       );
-      setDeleting(null);
     }
   };
   return (
@@ -454,7 +449,7 @@ export function InboxLibrary({
                           className="r6-danger"
                           title="删除"
                           aria-label={'删除：' + a.title}
-                          onClick={() => setDeleting(a)}
+                          onClick={() => void erase(a)}
                         >
                           <Icon name="trash" />
                         </button>
@@ -484,30 +479,7 @@ export function InboxLibrary({
       {picker !== null && (
         <ShelfPicker id={picker || undefined} onClose={() => setPicker(null)} />
       )}
-      {deleting && (
-        <dialog
-          ref={del}
-          className="r6-dialog"
-          onCancel={() => setDeleting(null)}
-        >
-          <h2>删除这篇文章？</h2>
-          <p>
-            从本机阅读库移除「{deleting.title}」及其标记。已导出的文件不受影响。
-          </p>
-          <footer>
-            <button autoFocus onClick={() => setDeleting(null)}>
-              取消
-            </button>
-            <button
-              className="r6-danger"
-              disabled={model.busy.has(deleting.id)}
-              onClick={() => void erase()}
-            >
-              删除
-            </button>
-          </footer>
-        </dialog>
-      )}
+
     </div>
   );
 }

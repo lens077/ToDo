@@ -873,9 +873,9 @@ export const reading = {
   },
 
   /** Android 专用：先由原生弹窗选「下载目录 / 其他目录」，再发布暂存产物。 */
-  async exportArticleMobile(id: string, format: ReadingExportFormat, naming: ReadingExportNaming, route: ReadingNetworkRoute = 'auto'): Promise<MobileExportResult> {
+  async exportArticleMobile(id: string, format: ReadingExportFormat, naming: ReadingExportNaming, destination: 'downloads' | 'tree', route: ReadingNetworkRoute = 'auto'): Promise<MobileExportResult> {
     if (isTauriRuntime()) {
-      return call<MobileExportResult>('reading_export_article_mobile', { id, format, prefix: naming.prefix, suffix: naming.suffix, route });
+      return call<MobileExportResult>('reading_export_article_mobile', { id, format, destination, prefix: naming.prefix, suffix: naming.suffix, route });
     }
     throw new Error('浏览器版不支持另存到手机目录，请使用桌面端或 Android 应用。');
   },

@@ -1,3 +1,4 @@
+import { confirmAction, confirmNoteDelete } from './ActionDialog';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import type { Capture, DesktopColumn, DesktopSnapshot, TriageResult } from '../lib/desktop';
@@ -277,7 +278,7 @@ export function CaptureView({
     finally{if(request===sequence.current)setOpening(false);}
   };
   const startNew=async()=>{if(!(await flushCurrent()))return;++sequence.current;setSelected(null);setCreating(true);setMobileDetail(true);};
-  const back=async()=>{if(await flushCurrent()){if(creating&&draft.trim()&&!window.confirm('新随记尚未存入，返回列表保留当前草稿？'))return;setMobileDetail(false);}};
+  const back=async()=>{if(await flushCurrent()){if(creating&&draft.trim()&&!(await confirmAction('返回随记列表？','新随记尚未存入，返回后保留当前草稿。','返回列表',false)))return;setMobileDetail(false);}};
   const submit = async () => {
     if (readOnly || !draft.trim() || busyKeys.has('capture:new') || appending.current) return;
     appending.current=true;
@@ -299,8 +300,9 @@ export function CaptureView({
   };
   const deleteSelected = async () => {
     if(!selected||!(await flushCurrent()))return;
-    if(!window.confirm('删除这条随记？删除后不可恢复。'))return;
-    if(await onDelete(selected.id)){discardNoteDraft(selected.id);clearNoteInk(selected.id);setSelected(null);setMobileDetail(false);}
+    const target=selected;
+    if(!(await confirmNoteDelete(target.text)))return;
+    if(await onDelete(target.id)){discardNoteDraft(target.id);clearNoteInk(target.id);setSelected(null);setMobileDetail(false);}
   };
   const doTriage=async()=>{
     if(!selected||!column||!(await flushCurrent()))return;

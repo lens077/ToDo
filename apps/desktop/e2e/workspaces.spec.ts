@@ -40,8 +40,8 @@ test.describe('工作空间', () => {
     await cards.first().locator('button[title*="从该工作空间移除"]').click();
     await expect(cards).toHaveCount(1);
 
-    page.once('dialog', (dialog) => dialog.accept());
     await cards.first().locator('button[title*="从注册表删除"]').click();
+    await page.locator('.action-dialog').getByRole('button', { name: '删除', exact: true }).click();
     await expect(page.getByText('还没有项目')).toBeVisible();
   });
 

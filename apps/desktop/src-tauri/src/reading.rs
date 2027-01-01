@@ -849,13 +849,18 @@ pub async fn reading_export_article_mobile(
     state: State<'_, ReadingState>,
     id: String,
     format: ReadingExportFormat,
+    destination: String,
     prefix: Option<String>,
     suffix: Option<String>,
     route: Option<ReadingNetworkRoute>,
 ) -> Result<MobileExportResult, String> {
-    let target = crate::uri::choose_export_target()
-        .await?
-        .ok_or_else(|| "已取消保存".to_string())?;
+    let target = match destination.as_str() {
+        "downloads" => crate::uri::ExportTarget::Downloads,
+        "tree" => crate::uri::choose_export_target()
+            .await?
+            .ok_or_else(|| "已取消保存".to_string())?,
+        _ => return Err("无效的保存目标".to_string()),
+    };
     let store = state.store()?;
     let naming = todo_core::ReadingExportNaming {
         prefix: prefix.unwrap_or_default(),
@@ -906,6 +911,7 @@ pub async fn reading_export_article_mobile(
     _state: State<'_, ReadingState>,
     _id: String,
     _format: ReadingExportFormat,
+    _destination: String,
     _prefix: Option<String>,
     _suffix: Option<String>,
     _route: Option<ReadingNetworkRoute>,

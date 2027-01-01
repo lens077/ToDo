@@ -168,12 +168,12 @@ test.describe('阅读', () => {
     await input.fill('会被确认的随记');
     await page.locator('.inbox-add').getByRole('button', { name: '存入随记' }).click();
     // 先拒绝：卡片必须还在。
-    page.once('dialog', (dialog) => dialog.dismiss());
     await page.getByTestId('reading-card').filter({ hasText: '会被确认的随记' }).getByLabel(/删除随记/).click();
+    await page.getByRole('dialog').getByRole('button',{name:'取消',exact:true}).click();
     await expect(page.getByTestId('reading-card').filter({ hasText: '会被确认的随记' })).toHaveCount(1);
     // 再接受：卡片移除。
-    page.once('dialog', (dialog) => dialog.accept());
     await page.getByTestId('reading-card').filter({ hasText: '会被确认的随记' }).getByLabel(/删除随记/).click();
+    await page.getByRole('dialog').getByRole('button',{name:'删除',exact:true}).click();
     await expect(page.getByTestId('reading-card').filter({ hasText: '会被确认的随记' })).toHaveCount(0);
   });
 

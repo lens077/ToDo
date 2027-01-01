@@ -6,6 +6,7 @@
  * re-linked here. Removing a project from a workspace never touches the
  * directory; deleting the registry entry is a separate, explicit action.
  */
+import { confirmAction } from './ActionDialog';
 import * as React from 'react';
 import { confirmDiscardKnowledgeChanges } from '../lib/knowledge';
 import { workspace, type WorkspaceSummary } from '../lib/workspace';
@@ -157,8 +158,8 @@ export function WorkspaceView({ onOpenProject, openProjectPath }: WorkspaceViewP
                 className="ws-tool ws-tool--danger"
                 title="删除工作空间（项目保留）"
                 disabled={busyKey !== null}
-                onClick={() => {
-                  if (!window.confirm(`删除工作空间「${item.name}」？项目记录与目录都会保留。`)) return;
+                onClick={async () => {
+                  if (!(await confirmAction('删除工作空间？', `删除「${item.name}」后，项目记录与目录都会保留。`, '删除'))) return;
                   void run(`del:${item.id}`, async () => {
                     await workspace.remove(item.id);
                     await refresh();
@@ -202,10 +203,10 @@ export function WorkspaceView({ onOpenProject, openProjectPath }: WorkspaceViewP
                         type="button"
                         className="ws-tool"
                         aria-expanded={expandedProjectId === project.id}
-                        onClick={() => {
+                        onClick={async () => {
                           if (
                             expandedProjectId !== project.id &&
-                            !confirmDiscardKnowledgeChanges()
+                            !(await confirmDiscardKnowledgeChanges())
                           ) {
                             return;
                           }
@@ -225,8 +226,8 @@ export function WorkspaceView({ onOpenProject, openProjectPath }: WorkspaceViewP
                           type="button"
                           className="button-primary"
                           disabled={busyKey !== null}
-                          onClick={() => {
-                            if (!confirmDiscardKnowledgeChanges()) return;
+                          onClick={async () => {
+                            if (!(await confirmDiscardKnowledgeChanges())) return;
                             void onOpenProject(project.id);
                           }}
                         >
@@ -256,8 +257,8 @@ export function WorkspaceView({ onOpenProject, openProjectPath }: WorkspaceViewP
                           type="button"
                           className="ws-tool ws-tool--danger"
                           title="从注册表删除项目（目录不受影响）"
-                          onClick={() => {
-                            if (!window.confirm(`从注册表删除「${project.name}」？磁盘目录不会被删除。`)) return;
+                          onClick={async () => {
+                            if (!(await confirmAction('从注册表删除项目？', `「${project.name}」的磁盘目录会保留。`, '删除'))) return;
                             void run(`delproj:${project.id}`, async () => {
                               await workspace.deleteProject(project.id);
                               await refresh();

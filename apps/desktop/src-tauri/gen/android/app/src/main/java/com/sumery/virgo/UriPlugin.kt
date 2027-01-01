@@ -2,7 +2,6 @@ package com.sumery.virgo
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -296,25 +295,9 @@ class UriPlugin(private val host: Activity) : Plugin(host) {
   fun chooseExportTarget(invoke: Invoke) {
     host.runOnUiThread {
       try {
-        val dialog = AlertDialog.Builder(host)
-          .setTitle("保存到")
-          .setItems(arrayOf("下载目录（推荐）", "选择其他目录…")) { _, which ->
-            if (which == 0) {
-              invoke.resolve(JSObject().apply { put("kind", "downloads") })
-            } else {
-              try {
-                startActivityForResult(invoke, directoryIntent(), "exportTreeResult")
-              } catch (error: Exception) {
-                invoke.reject(error.message ?: "无法打开目录选择器")
-              }
-            }
-          }
-          .setNegativeButton("取消") { _, _ -> invoke.resolve() }
-          .setOnCancelListener { invoke.resolve() }
-          .create()
-        dialog.show()
+        startActivityForResult(invoke, directoryIntent(), "exportTreeResult")
       } catch (error: Exception) {
-        invoke.reject(error.message ?: "无法显示保存目标")
+        invoke.reject(error.message ?: "无法打开目录选择器")
       }
     }
   }

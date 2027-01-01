@@ -4,6 +4,7 @@
  * boundary lives in the store and the mock mirrors it, so the E2E can assert
  * "scan keeps declarations" against the same rule the Rust side enforces.
  */
+import { confirmAction } from './ActionDialog';
 import * as React from 'react';
 import { linkifyBareUrls } from '../lib/links';
 import { useLinkMenu } from '../lib/linkMenu';
@@ -190,7 +191,7 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
   }, [declaredDraft, projectId]);
 
   const scanDocuments = React.useCallback(async () => {
-    if (!confirmDiscardKnowledgeChanges()) return;
+    if (!(await confirmDiscardKnowledgeChanges())) return;
     setBusy('knowledge');
     try {
       const report = await knowledge.scan(projectId);
@@ -224,7 +225,7 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
   }, []);
 
   const openDoc = React.useCallback(async (documentId: string) => {
-    if (!confirmDiscardKnowledgeChanges()) return;
+    if (!(await confirmDiscardKnowledgeChanges())) return;
     setBusy(`doc:${documentId}`);
     try {
       resetEditor(await knowledge.read(documentId));
@@ -236,9 +237,9 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
     }
   }, [resetEditor]);
 
-  const startEditing = React.useCallback(() => {
+  const startEditing = React.useCallback(async () => {
     if (!openDocument?.editable) return;
-    if (metaDirty && !window.confirm('元数据表单有未保存的修改，切换到源码编辑会丢弃它们。继续？')) {
+    if (metaDirty && !(await confirmAction('切换到源码编辑？', '元数据表单中未保存的修改会丢失。', '丢弃并切换'))) {
       return;
     }
     setFrontmatterDraft(frontmatterDraftFor(openDocument));
@@ -250,15 +251,15 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
     setEditing(true);
   }, [metaDirty, openDocument]);
 
-  const cancelEditing = React.useCallback(() => {
+  const cancelEditing = React.useCallback(async () => {
     if (!openDocument) return;
-    if (draft !== openDocument.content && !window.confirm('放弃未保存的修改？')) return;
+    if (draft !== openDocument.content && !(await confirmAction('丢弃未保存的修改？', '文档将保留上次保存的内容。', '丢弃修改'))) return;
     resetEditor(openDocument);
   }, [draft, openDocument, resetEditor]);
 
   const saveDocument = React.useCallback(async () => {
     if (!openDocument || saving) return;
-    if (draft.trim() === '' && !window.confirm('这会清空该文件的全部内容，确定保存？')) return;
+    if (draft.trim() === '' && !(await confirmAction('清空文件内容？', '保存后，这个文件的内容将全部清空。', '清空并保存'))) return;
     setSaving(true);
     try {
       const result: KnowledgeSaveResult = await knowledge.save(
@@ -388,8 +389,8 @@ export function ProjectDetailPanel({ projectId, projectName }: ProjectDetailPane
 
   const restoreVersion = React.useCallback(async (version: number) => {
     if (!openDocument) return;
-    if (draft !== openDocument.content && !window.confirm('当前有未保存的修改，恢复会丢弃它们。继续？')) return;
-    if (!window.confirm(`恢复到版本 v${version}？当前内容会先记录为新的还原点。`)) return;
+    if (draft !== openDocument.content && !(await confirmAction('丢弃未保存的修改？', '恢复历史版本会替换当前编辑稿。', '继续恢复'))) return;
+    if (!(await confirmAction(`恢复到版本 v${version}？`, '当前内容会先记录为新的还原点。', '恢复版本', false))) return;
     try {
       await knowledge.restore(openDocument.id, version, openDocument.base_hash);
       const fresh = await knowledge.read(openDocument.id);
