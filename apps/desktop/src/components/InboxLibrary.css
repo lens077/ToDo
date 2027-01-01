@@ -227,6 +227,60 @@
   text-align: left;
   min-width: 0;
 }
+/* Cover is an additive left-hand column only after decode. For absent or
+   failed covers, display:contents preserves the previous text grid exactly. */
+.r6-read > .r6-read-copy {
+  display: contents;
+  font-size: inherit;
+}
+.r6-read > .r6-cover[hidden] {
+  display: none;
+}
+.r6-card .r6-read:has(> .r6-cover:not([hidden])) {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: center;
+  justify-content: stretch;
+}
+.r6-read:has(> .r6-cover:not([hidden])) > .r6-read-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  justify-items: start;
+}
+.r6-read > .r6-cover:not([hidden]) {
+  display: block;
+  width: 104px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.compact .r6-read > .r6-cover:not([hidden]) {
+  width: 76px;
+  height: 52px;
+}
+@container (max-width: 719px) {
+  .r6-card .r6-read:has(> .r6-cover:not([hidden])) {
+    column-gap: 8px;
+  }
+  .r6-read > .r6-cover:not([hidden]) {
+    width: 76px;
+    height: 60px;
+  }
+  .compact .r6-read > .r6-cover:not([hidden]) {
+    width: 64px;
+    height: 48px;
+  }
+}
+@container (max-width: 360px) {
+  .r6-read > .r6-cover:not([hidden]) {
+    width: 64px;
+    height: 52px;
+  }
+  .compact .r6-read > .r6-cover:not([hidden]) {
+    height: 48px;
+  }
+}
 .r6-read strong {
   color: var(--ink);
   line-height: 1.4;

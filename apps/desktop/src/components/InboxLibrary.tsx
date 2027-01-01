@@ -17,7 +17,7 @@ import {
   articleRemovedFromShelves,
   visibleArticles,
 } from '../lib/inboxLibrary';
-import { readingState, hostOf, type ReadingArticle } from '../lib/reading';
+import { coverSource, readingState, hostOf, type ReadingArticle } from '../lib/reading';
 import {
   ArticleQuickActions,
   ShelfPicker,
@@ -33,6 +33,45 @@ const states = [
   ['read', '已读'],
   ['pending', '待处理'],
 ];
+/** A pending/failed image is never a visible grid cell. Source changes remount
+ * the image so a prior decode cannot leak into another article or reparse. */
+function InboxCoverImage({ source }: { source: string }) {
+  const [state, setState] = React.useState<'pending' | 'ready' | 'failed'>('pending');
+  if (state === 'failed') return null;
+  return (
+    <img
+      className="r6-cover"
+      src={source}
+      alt=""
+      decoding="async"
+      hidden={state !== 'ready'}
+      onError={() => setState('failed')}
+      onLoad={(event) => {
+        const image = event.currentTarget;
+        void image.decode().then(
+          () => {
+            if (image.isConnected)
+              setState((previous) => previous === 'failed' || image.naturalWidth <= 0 || image.naturalHeight <= 0 ? 'failed' : 'ready');
+          },
+          () => {
+            if (image.isConnected) setState('failed');
+          },
+        );
+      }}
+    />
+  );
+}
+
+function InboxCover({ article }: { article: ReadingArticle }) {
+  let source: string | null;
+  try {
+    source = coverSource(article);
+  } catch {
+    return null;
+  }
+  return source ? <InboxCoverImage key={source} source={source} /> : null;
+}
+
 export function InboxLibrary({
   model,
   onExport,
@@ -400,25 +439,28 @@ export function InboxLibrary({
                       disabled={busy || model.opening === a.id}
                       aria-label={'阅读：' + a.title}
                     >
-                      <strong>{a.title}</strong>
-                      <span>
-                        {a.site_name || hostOf(a.url)} ·{' '}
-                        {new Date(a.added_at).toLocaleTimeString('zh-CN', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}{' '}
-                        ·{' '}
-                        {disabled
-                          ? a.parse_status === 'pending'
-                            ? '待解析'
-                            : '解析失败'
-                          : state === 'read'
-                            ? '已读'
-                            : state === 'reading'
-                              ? '阅读中 ' + a.progress_percent + '%'
-                              : '未读'}
+                      <InboxCover key={a.id} article={a} />
+                      <span className="r6-read-copy">
+                        <strong>{a.title}</strong>
+                        <span>
+                          {a.site_name || hostOf(a.url)} ·{' '}
+                          {new Date(a.added_at).toLocaleTimeString('zh-CN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}{' '}
+                          ·{' '}
+                          {disabled
+                            ? a.parse_status === 'pending'
+                              ? '待解析'
+                              : '解析失败'
+                            : state === 'read'
+                              ? '已读'
+                              : state === 'reading'
+                                ? '阅读中 ' + a.progress_percent + '%'
+                                : '未读'}
+                        </span>
+                        {a.parse_error && <small>{a.parse_error}</small>}
                       </span>
-                      {a.parse_error && <small>{a.parse_error}</small>}
                     </button>
                     <div className="r6-bottom">
                       <div className="r6-tags">
