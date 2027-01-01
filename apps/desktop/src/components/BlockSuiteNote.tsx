@@ -16,7 +16,7 @@ import {type NoteAssets,type NoteInkBlocks,isValidAssets,isValidInkBlocks,blobTo
 if(!customElements.get('page-editor')){blockEffects();presetEffects();}
 type Mode='write'|'read'|'pen';
 type Props={source:string;richSource:string|null;mode:Mode;readOnly:boolean;strokes:Stroke[];onInk:(s:Stroke[])=>boolean;onText:(s:string,rich:string)=>void;onIssue:(s:string,draft?:string,structure?:string)=>void;apiRef:React.MutableRefObject<EditorApi|null>;onApi:(api:EditorApi|null)=>void;onModeChange:(mode:Mode)=>void;onMediaPending:(pending:boolean)=>void};
-export type EditorApi={flush:()=>Promise<boolean>;dirty:()=>boolean;dispose:()=>void};
+export type EditorApi={beginInk:()=>void;flush:()=>Promise<boolean>;dirty:()=>boolean;dispose:()=>void};
 const waitFrame=()=>new Promise<void>(r=>requestAnimationFrame(()=>r()));
 async function exportDoc(doc:Doc){
  const job=new Job({collection:doc.collection}),snapshot=job.docToSnapshot(doc);
@@ -96,6 +96,8 @@ export function BlockSuiteNote(props:Props){
  const [activeFormats,setActiveFormats]=React.useState<NoteToolId[]>([]);
  const assets=React.useRef<NoteAssets>({}),inkBlocks=React.useRef<NoteInkBlocks>({});
  const mediaId=React.useRef<string|null>(null),mediaDirty=React.useRef(false),focusAfter=React.useRef<string|null>(null),mediaExport=React.useRef<Promise<void>>(Promise.resolve());
+ const pickedBlock=React.useRef<string|null>(null),openingInk=React.useRef(false);
+ const inkSession=React.useRef<{id:string; original:Stroke[]; created:boolean; insertedTail:string|null; anchor:string|null}|null>(null);
  const imageInput=React.useRef<HTMLInputElement>(null),imageAnchor=React.useRef<string|null>(null);
  const markPending=()=>{const r=refs.current;r.pending=true;r.version++;clearTimeout(r.timer);r.timer=setTimeout(()=>void flush(),200);};
  const renderInk=async(s:Stroke[])=>{
@@ -121,10 +123,12 @@ export function BlockSuiteNote(props:Props){
   while(selected&&doc.getParent(selected)?.id!==note.id)selected=doc.getParent(selected);
   const index=selected?note.children.indexOf(selected)+1:note.children.length;
   const id=doc.addBlock('affine:image',{sourceId,width:w,height:h,caption:ink?'手写':''},note,index);
-  const after=doc.addBlock('affine:paragraph',{},note,index+1);focusAfter.current=after;
-  if(ink){inkBlocks.current={...inkBlocks.current,[id]:[]};mediaId.current=id;setHistory([]);setRedo([]);}
+  const next=note.children[index+1];
+  const tail=next?.flavour==='affine:paragraph'?null:doc.addBlock('affine:paragraph',{},note,index+1);
+  focusAfter.current=tail??next.id;
+  if(ink){inkSession.current={id,original:[],created:true,insertedTail:tail,anchor:selected?.id??null};inkBlocks.current={...inkBlocks.current,[id]:[]};mediaId.current=id;setHistory([]);setRedo([]);}
   markPending();
-  if(ink)latest.current.onModeChange('pen');else await focusParagraph(after);
+  if(ink)latest.current.onModeChange('pen');else await focusParagraph(focusAfter.current!);
  };
  const flushMedia=()=>{mediaExport.current=mediaExport.current.catch(()=>{}).then(async()=>{
   const id=mediaId.current,doc=docRef.current;if(!mediaDirty.current||!id||!doc)return;
@@ -139,13 +143,51 @@ export function BlockSuiteNote(props:Props){
   const observer=new MutationObserver(inspect);if(shell)observer.observe(shell,{attributes:true,attributeFilter:['data-list-collapsed']});
   window.addEventListener('resize',inspect);inspect();return()=>{observer.disconnect();window.removeEventListener('resize',inspect)};
  },[]);
+ const editInk=(id:string)=>{
+  const doc=docRef.current,model=doc?.getBlockById(id);
+  if(!doc||!model||!Object.hasOwn(inkBlocks.current,id)||latest.current.readOnly)return;
+  const next=doc.getNext(model),parent=doc.getParent(model)!;
+  const tail=next?.flavour==='affine:paragraph'?null:doc.addBlock('affine:paragraph',{},parent,parent.children.indexOf(model)+1);
+  if(tail)markPending();
+  focusAfter.current=tail??next!.id;
+  inkSession.current={id,original:clone(inkBlocks.current[id]),created:false,insertedTail:tail,anchor:null};
+  mediaId.current=id;strokes.current=inkBlocks.current[id];setHistory([]);setRedo([]);latest.current.onModeChange('pen');
+ };
+ const selectedId=()=>{
+  const ed=editorRef.current;
+  if(!(ed instanceof PageEditor))return null;
+  return pickedBlock.current??ed.std.selection.find('block')?.blockId??ed.std.selection.find('text')?.from.blockId??null;
+ };
+ const beginInk=()=>{
+  if(latest.current.readOnly||openingInk.current||!(editorRef.current instanceof PageEditor))return;
+  const id=selectedId();if(id&&Object.hasOwn(inkBlocks.current,id)){editInk(id);return;}
+  imageAnchor.current=id;openingInk.current=true;
+  void renderInk([]).then(({blob,height})=>insertImage(blob,800,height,true)).catch(e=>latest.current.onIssue(String(e.message))).finally(()=>{openingInk.current=false;});
+ };
+ const discardInkSession=async()=>{
+  const session=inkSession.current,doc=docRef.current;
+  if(!session||!doc)return;
+  await mediaExport.current.catch(()=>{});
+  const block=doc.getBlockById(session.id);
+  if(!block)return;
+  if(session.created){
+   mediaDirty.current=false;doc.deleteBlock(block);
+   const next={...inkBlocks.current};delete next[session.id];inkBlocks.current=next;
+  } else if(JSON.stringify(inkBlocks.current[session.id])!==JSON.stringify(session.original)){
+   inkBlocks.current={...inkBlocks.current,[session.id]:clone(session.original)};mediaDirty.current=true;
+   await flushMedia();
+  }
+  const tail=session.insertedTail?doc.getBlockById(session.insertedTail):null;
+  if(tail&&tail.flavour==='affine:paragraph'&&!(tail as unknown as {text?:{length:number}}).text?.length&&!tail.children.length)doc.deleteBlock(tail);
+  focusAfter.current=session.anchor;inkSession.current=null;markPending();latest.current.onModeChange('write');
+ };
  const nativeAction=(id:NoteToolId)=>{
   const ed=editorRef.current;if(!(ed instanceof PageEditor)||latest.current.readOnly)return;
   const chain=ed.std.command.chain();
   if(id==='image'||id==='ink'){
-   imageAnchor.current=ed.std.selection.find('text')?.from.blockId??null;
+   imageAnchor.current=selectedId();
    if(id==='image')imageInput.current?.click();
-   else void renderInk([]).then(({blob,height})=>insertImage(blob,800,height,true)).catch(e=>latest.current.onIssue(String(e.message)));
+   else beginInk();
    return;
   }
   switch(id){
@@ -256,7 +298,7 @@ export function BlockSuiteNote(props:Props){
    subscription=doc.slots.blockUpdated.on(e=>{if(e.flavour!=='affine:surface')queue()});
    setReady(true);
   })().catch(()=>{if(!stopped)setFailed('正文无法打开，原文未修改。');});
-  const api:EditorApi={flush,dirty:()=>mediaDirty.current||refs.current.pending||refs.current.blocked,dispose:()=>{stopped=true;}};
+  const api:EditorApi={beginInk,flush,dirty:()=>mediaDirty.current||refs.current.pending||refs.current.blocked,dispose:()=>{stopped=true;}};
   props.apiRef.current=api;props.onApi(api);
   return()=>{stopped=true;media.removeEventListener('change',theme);subscription?.dispose();clearTimeout(refs.current.timer);refs.current.disposed=true;editorRef.current?.remove();docRef.current?.collection.dispose();docRef.current=null;if(props.apiRef.current===api){props.apiRef.current=null;props.onApi(null);}};
  },[]);
@@ -269,7 +311,7 @@ export function BlockSuiteNote(props:Props){
   void(async()=>{await ed.updateComplete;await waitFrame();await waitFrame();if(cancelled)return;
    if(ed instanceof PageEditor&&props.mode==='write'){
     if(focusAfter.current){const id=focusAfter.current;focusAfter.current=null;void focusParagraph(id);}
-    mediaId.current=null;
+    mediaId.current=null;pickedBlock.current=null;inkSession.current=null;
     selectionSub=ed.std.selection.slots.changed.on(()=>{
      const text=ed.std.selection.find('text');
      const model=text?doc.getBlockById(text.from.blockId):null;
@@ -299,7 +341,7 @@ export function BlockSuiteNote(props:Props){
     element.dataset.virgoInkBlock='true';
     if(props.mode!=='write'||element.querySelector('.bs-continue-ink'))continue;
     const btn=document.createElement('button');btn.type='button';btn.className='bs-continue-ink';btn.textContent='继续手写';
-    btn.addEventListener('click',e=>{e.stopPropagation();const doc=docRef.current,model=doc?.getBlockById(id);if(!doc||!model)return;let after=doc.getNext(model);if(!after||after.flavour!=='affine:paragraph'){const parent=doc.getParent(model)!;after=doc.getBlockById(doc.addBlock('affine:paragraph',{},parent,parent.children.indexOf(model)+1));markPending();}focusAfter.current=after?.id??null;mediaId.current=id;setHistory([]);setRedo([]);latest.current.onModeChange('pen');});
+    btn.addEventListener('click',e=>{e.stopPropagation();editInk(id);});
     element.append(btn);
    }
   };
@@ -344,13 +386,18 @@ export function BlockSuiteNote(props:Props){
  {(['pen','highlight','eraser','pan'] as const).map((t,i)=><button type="button" key={t} aria-pressed={tool===t} disabled={props.readOnly} onClick={()=>setTool(t)} aria-label={['笔','荧光笔','橡皮','平移'][i]} title={['笔','荧光笔','橡皮','平移'][i]} className="bs-ink-tool"><Icon name={(['pen','highlighter','eraser','hand'] as const)[i]}/><span>{['笔','荧光笔','橡皮','平移'][i]}</span></button>)}
  <button type="button" className="bs-ink-options" aria-label="手写工具选项" aria-expanded={showInkOptions} onClick={()=>setShowInkOptions(open=>!open)} title="笔宽与画布选项"><i className={tool==='eraser'?'bs-size-square':'bs-size-dot'} style={{width:Math.min(20,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width),height:Math.min(20,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width)}}/><span>{Math.round(tool==='eraser'?size:tool==='highlight'?highlightWidth:width)}px</span></button>
  <label className="bs-size">{tool==='eraser'?'橡皮':tool==='highlight'?'笔宽':'笔宽'} <input aria-label={tool==='eraser'?'橡皮尺寸':'笔宽'} type="range" min={tool==='eraser'?8:1} max={tool==='eraser'?80:32} step={1} value={tool==='eraser'?size:tool==='highlight'?highlightWidth:width} onChange={e=>{const n=+e.target.value;tool==='eraser'?setSize(n):tool==='highlight'?setHighlightWidth(n):setWidth(n);}}/><span>{Math.round(tool==='eraser'?size:tool==='highlight'?highlightWidth:width)}px</span><i className={tool==='eraser'?'bs-size-square':'bs-size-dot'} style={{width:Math.min(30,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width),height:Math.min(30,tool==='eraser'?size/2:tool==='highlight'?highlightWidth:width),background:tool==='highlight'?highlight:undefined}}/></label>
- <button type="button" disabled={!history.length||props.readOnly} onClick={()=>{const next=history.at(-1)!;if(applyInk(next)){setRedo(r=>[...r,clone(strokes.current)]);setHistory(h=>h.slice(0,-1));paint(next);}}}>撤销</button>
- <button type="button" disabled={!redo.length||props.readOnly} onClick={()=>{const next=redo.at(-1)!;if(applyInk(next)){setHistory(h=>[...h,clone(strokes.current)]);setRedo(r=>r.slice(0,-1));paint(next);}}}>重做</button>
+ <button type="button" disabled={!history.length||props.readOnly} onClick={()=>{const next=history.at(-1)!,previous=clone(strokes.current);if(applyInk(next)){setRedo(r=>[...r,previous]);setHistory(h=>h.slice(0,-1));paint(next);}}}>撤销</button>
+ <button type="button" disabled={!redo.length||props.readOnly} onClick={()=>{const next=redo.at(-1)!,previous=clone(strokes.current);if(applyInk(next)){setHistory(h=>[...h,previous]);setRedo(r=>r.slice(0,-1));paint(next);}}}>重做</button>
  <button type="button" aria-pressed={touch} onClick={()=>setTouch(t=>!t)}>手指绘制：{touch?'开':'关'}</button>
  <button type="button" aria-label="缩小" onClick={()=>changeZoom(-.15)}>−</button><span>{Math.round(zoom*100)}%</span><button type="button" aria-label="放大" onClick={()=>changeZoom(.15)}>＋</button>
+ {inkSession.current&&<button type="button" aria-label="取消本次手写" onClick={()=>void discardInkSession().catch(e=>latest.current.onIssue(String(e)))}>取消本次</button>}
  <button type="button" className="bs-return-edit" aria-label="返回编辑" onClick={()=>props.onModeChange('write')}><Icon name="pen"/><span>返回编辑</span></button>
  </div>}
- <div className="bs-stage-frame"><div className="bs-stage" ref={stage} onInput={queue} onPaste={e=>{if(props.mode==='write'){const plain=e.clipboardData.getData('text/plain');if(plain){e.preventDefault();document.execCommand('insertText',false,plain);queue();}}}}/>
+ <div className="bs-stage-frame"><div className="bs-stage" ref={stage} onPointerDownCapture={e=>{
+  if(props.mode==='pen')return;
+  const target=e.nativeEvent.composedPath().find((el):el is HTMLElement=>el instanceof HTMLElement&&el.hasAttribute('data-block-id'));
+  pickedBlock.current=target?.dataset.blockId??null;
+ }} onKeyDownCapture={()=>{pickedBlock.current=null;}} onInput={queue} onPaste={e=>{if(props.mode==='write'){const plain=e.clipboardData.getData('text/plain');if(plain){e.preventDefault();document.execCommand('insertText',false,plain);queue();}}}}/>
  {props.mode==='pen'&&ready&&<div ref={overlay} className="bs-ink-input" aria-label="随记手写页" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={cancel} onLostPointerCapture={cancel}/>}
  {!ready&&!failed&&<p className="bs-loading" role="status">正在打开随记…</p>}</div>
  </div>;
