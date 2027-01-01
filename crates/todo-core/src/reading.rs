@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Error, Result};
+mod shelves;
+pub use shelves::{ReadingShelf, ShelfChange};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
 /// FxTwitter 要求请求带非空 `User-Agent`：空 UA 直接 401，浏览器 UA 并不被拦
@@ -523,6 +525,17 @@ impl ReadingStore {
                updated_at INTEGER
              );
              CREATE UNIQUE INDEX IF NOT EXISTS articles_url ON articles(url);
+             CREATE TABLE IF NOT EXISTS reading_shelves (
+               id TEXT PRIMARY KEY NOT NULL CHECK(length(id)>0),
+               label TEXT NOT NULL UNIQUE CHECK(length(label) BETWEEN 1 AND 60)
+             );
+             CREATE TABLE IF NOT EXISTS reading_shelf_members (
+               shelf_id TEXT NOT NULL REFERENCES reading_shelves(id) ON DELETE CASCADE,
+               article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+               PRIMARY KEY(shelf_id,article_id)
+             );
+             CREATE INDEX IF NOT EXISTS reading_shelf_articles ON reading_shelf_members(article_id);
+             CREATE TABLE IF NOT EXISTS reading_library_meta(key TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS annotations (
                id TEXT PRIMARY KEY,
                article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,

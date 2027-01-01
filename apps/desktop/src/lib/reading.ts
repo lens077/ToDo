@@ -710,6 +710,9 @@ export const reading = {
   },
 
   /** 恢复被 App 重启打断的解析；返回重新入队的条数。 */
+  async setParseEnabled(enabled: boolean): Promise<void> {
+    if (isTauriRuntime()) await call<void>('reading_set_parse_enabled', {enabled});
+  },
   async resumePending(): Promise<number> {
     if (isTauriRuntime()) return call<number>('reading_resume_pending');
     return 0;

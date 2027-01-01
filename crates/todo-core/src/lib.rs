@@ -106,8 +106,8 @@ pub use reading::{
     reading_stats, resolve_wechat_link, ImageProxyConfig, ProofSigner, ProxyProof,
     ReadingAnnotation, ReadingAnnotationInput, ReadingArticle, ReadingArticleDetail,
     ReadingContext, ReadingContextInput, ReadingExportFormat, ReadingExportNaming,
-    ReadingExportResult, ReadingLink, ReadingNetworkRoute, ReadingNetworkSettings, ReadingStore,
-    WechatLinkMeta,
+    ReadingExportResult, ReadingLink, ReadingNetworkRoute, ReadingNetworkSettings, ReadingShelf,
+    ReadingStore, ShelfChange, WechatLinkMeta,
 };
 pub use reconcile::*;
 pub use scan::{import_text, scan, CodeComment, LooseCheckbox, ScanOptions, ScanReport, ScanStats};

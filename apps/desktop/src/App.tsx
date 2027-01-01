@@ -58,7 +58,8 @@ interface CompletionRequest {
 export function App() {
   // 目标 is the landing view: in-flight work, the queue, and finished work on
   // one surface, so "what should I do now" is answered without navigating.
-  const [activeView, setActiveViewRaw] = React.useState<MainView>('goal');
+  const slim = !transportCapabilities();
+  const [activeView, setActiveViewRaw] = React.useState<MainView>(slim ? 'reading' : 'goal');
   const setActiveView=React.useCallback((view:MainView)=>{if(!activeNoteEditors())setActiveViewRaw(view);else void flushAllNoteEditors().then(ok=>{if(ok)setActiveViewRaw(view);});},[]);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [settingsSection, setSettingsSection] = React.useState<'tabs' | null>(null);
@@ -117,7 +118,7 @@ export function App() {
   React.useEffect(() => {
     if (settingsOpen) trackEvent('settings_open');
   }, [settingsOpen]);
-  const model = useDesktop();
+  const model = useDesktop(slim);
   const readingModel = useReading();
   // 切回阅读时重新读一次列表：后台对账可能在别的视图里拉到了新条目。
   React.useEffect(() => {
@@ -354,8 +355,8 @@ export function App() {
   }, [completionRequest, model]);
 
   return (
-    <div className="app-shell" data-density={appSettings.density}>
-      <Sidebar
+    <div className={slim ? "app-shell r6-shell" : "app-shell"} data-density={appSettings.density}>
+      {slim ? <nav className="r6-nav" aria-label="主要视图"><img className="r6-logo" src="./brand-mark-light.png" alt=""/><strong>Virgo</strong>{([['reading','收件箱'],['capture','随记']] as const).map(([id,label])=><button key={id} aria-current={id===activeView?'page':undefined} onClick={()=>{setSettingsOpen(false);setActiveView(id);}}>{label}</button>)}<button aria-label="设置" onClick={()=>setSettingsOpen(true)}><Icon name="settings"/><span>设置</span></button></nav> : <Sidebar
         activeView={activeView}
         status={model.status}
         readingCount={readingModel.badge}
@@ -369,10 +370,10 @@ export function App() {
           setSettingsSection(null);
           setSettingsOpen(true);
         }}
-      />
+      />}
 
       <div className={`workspace${readOnly ? ' is-read-only' : ''}${showAgentHint ? ' has-agent-hint' : ''}`}>
-        <CommandBar
+        {!slim && <CommandBar
           snapshot={snapshot}
           projectBusy={model.busyKeys.has('project')}
           addBusy={model.busyKeys.has('task:new')}
@@ -386,9 +387,9 @@ export function App() {
             model.setNewTaskSource(path);
             if (path && snapshot?.selected_source && path !== snapshot.selected_source) void model.selectSource(path);
           }}
-        />
+        />}
 
-        {showAgentHint && (
+        {!slim && showAgentHint && (
           <div className="agent-hint" role="note">
             <div className="agent-hint__copy">
               <strong>让 agent 自动读到这份清单？</strong>
@@ -408,7 +409,7 @@ export function App() {
           </div>
         )}
 
-        {readOnly && (
+        {!slim && readOnly && (
           <div className="read-only-notice" role="status" data-testid="read-only-notice">
             <span className="read-only-notice__mark" aria-hidden="true">RO</span>
             <strong>只读模式</strong>
@@ -416,7 +417,7 @@ export function App() {
           </div>
         )}
 
-        {model.banner && (
+        {!slim && model.banner && (
           <StatusBanner
             banner={model.banner}
             onDismiss={model.clearBanner}
@@ -425,7 +426,7 @@ export function App() {
         )}
 
         <main className={`workspace__content${snapshot?.sources ? ' has-sources' : ''}`}>
-          {snapshot?.sources && (
+          {!slim && snapshot?.sources && (
             <SourceControls
               snapshot={snapshot}
               busy={model.sourceBusy || model.busyKeys.has('project')}
@@ -455,7 +456,7 @@ export function App() {
           ) : activeView === 'reading' && readingModel.open ? (
             <ReaderView key={readingModel.open.id} detail={readingModel.open} model={readingModel} />
           ) : activeView === 'reading' ? (
-            <ReadingView model={readingModel} onOpenTriage={() => setActiveView('capture')} />
+            <ReadingView model={readingModel} />
           ) : activeView === 'capture' && transportCapabilities() ? (
             <div className="inbox-http-note">
               <p className="source-unavailable" role="status">HTTP 项目服务不开放个人随记，请使用桌面版。不会显示或写入模拟随记。</p>
@@ -465,7 +466,7 @@ export function App() {
               </button>
             </div>
           ) : activeView === 'capture' ? (
-            <CaptureView
+            <CaptureView slim={slim}
               snapshot={snapshot}
               captures={model.captures}
               capturesLoading={model.capturesLoading}
@@ -547,7 +548,7 @@ export function App() {
         </main>
       </div>
 
-      <MobileTabBar
+      {!slim && <MobileTabBar
         activeView={activeView}
         counts={{
           reading: readingModel.badge,
@@ -570,7 +571,7 @@ export function App() {
           setSettingsSection('tabs');
           setSettingsOpen(true);
         }}
-      />
+      />}
 
       {columnSetup && columnSetup.contextKey === sourceContextKey && !model.sourceBusy && (
         <ColumnSetupDialog
@@ -586,7 +587,7 @@ export function App() {
         />
       )}
       {projectPickerOpen && <ProjectPickerDialog onClose={() => setProjectPickerOpen(false)} />}
-      {showEnrollment && model.snapshot && (
+      {!slim && showEnrollment && model.snapshot && (
         <SourceEnrollmentDialog
           key={model.snapshot.project_path}
           projectPath={model.snapshot.project_path}
@@ -650,7 +651,7 @@ export function App() {
         />
       )}
       {settingsOpen && (
-        <SettingsDialog
+        <SettingsDialog slim={slim}
           activeView={activeView}
           onChangeView={(view) => {
             if (view !== 'workspaces' && !confirmDiscardKnowledgeChanges()) return;

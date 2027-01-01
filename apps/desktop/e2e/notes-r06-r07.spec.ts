@@ -3,7 +3,7 @@ async function open(page:Page,width:number){
  await page.setViewportSize({width,height:820});
  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{(window as any).syntheticClipboard=text;}},configurable:true}));
  await page.goto('/');
- const nav=page.getByRole('navigation',{name:width>=720?'主要视图':'底部导航'});
+ const nav=page.getByRole('navigation',{name:'主要视图'});
  await nav.getByRole('button',{name:'随记',exact:true}).click();await page.getByRole('button',{name:'新建随记'}).click();
  await page.locator('#inline-capture-text').fill('First paragraph\n\nSecond paragraph');await page.getByRole('button',{name:'存入随记',exact:true}).click();
  await expect(page.locator('page-editor [contenteditable=true]').first()).toBeVisible();
@@ -41,7 +41,7 @@ for(const width of [1280,768,390])test('真实格式与正文块 '+width,async({
  const chooser=page.waitForEvent('filechooser');await action(page,'图片');await (await chooser).setFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
  await expect.poll(async()=>(await model(page)).filter((m:any)=>m.flavour==='affine:image').length).toBe(2);
  if(await page.getByRole('button',{name:'更多随记操作',exact:true}).isVisible())await page.getByRole('button',{name:'更多随记操作',exact:true}).click();await page.getByRole('button',{name:'保存',exact:true}).click();
- const nav=page.getByRole('navigation',{name:width>=720?'主要视图':'底部导航'});
+ const nav=page.getByRole('navigation',{name:'主要视图'});
  await nav.getByRole('button',{name:'收件箱',exact:true}).click();
  await nav.getByRole('button',{name:'随记',exact:true}).click();
  await page.getByRole('button',{name:/First paragraph/}).first().click();
@@ -143,7 +143,7 @@ test('新建方案、改名和删除持久化',async({page})=>{
  const storage=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('virgo.note-tool-plans.v1')!));
  expect((await storage()).plans.find((p:any)=>p.name==='自定义验证').enabled).toContain('bold');
  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
- await page.reload();const nav=page.getByRole('navigation',{name:'底部导航'});await nav.getByRole('button',{name:'随记',exact:true}).click();
+ await page.reload();const nav=page.getByRole('navigation',{name:'主要视图'});await nav.getByRole('button',{name:'随记',exact:true}).click();
  await page.getByRole('button',{name:'新建随记'}).click();await page.locator('#inline-capture-text').fill('Reloaded test');await page.getByRole('button',{name:'存入随记',exact:true}).click();
  dialog=await configure();await expect(dialog.getByRole('heading',{name:'自定义验证',exact:true})).toBeVisible();
  await dialog.getByRole('button',{name:'删除',exact:true}).click();prompt=page.getByRole('dialog',{name:'删除方案',exact:true});await prompt.getByRole('button',{name:'取消',exact:true}).click();

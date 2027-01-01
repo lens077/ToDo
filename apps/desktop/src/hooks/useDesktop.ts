@@ -80,7 +80,7 @@ function bannerFor(error: unknown): AppBanner {
   }
 }
 
-export function useDesktop() {
+export function useDesktop(personalOnly = false) {
   const [phase, setPhase] = React.useState<LoadPhase>('loading');
   const [snapshot, setSnapshot] = React.useState<DesktopSnapshot | null>(null);
   const [status, setStatus] = React.useState<WorkspaceStatus>(fallbackStatus);
@@ -190,6 +190,9 @@ export function useDesktop() {
   }, []);
 
   React.useEffect(() => {
+    // The personal inbox and notes do not use project snapshots or filesystem
+    // watchers. Loading captures still reads the original native note store.
+    if (personalOnly) { void loadCaptures(); return; }
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
 
@@ -246,7 +249,7 @@ export function useDesktop() {
       snapshotReadSequence.current += 1;
       unsubscribe?.();
     };
-  }, [refreshSnapshot, loadCaptures]);
+  }, [refreshSnapshot, loadCaptures, personalOnly]);
 
   const withBusy = React.useCallback(async <T,>(key: string, operation: () => Promise<T>): Promise<T> => {
     setBusyKeys((current) => new Set(current).add(key));

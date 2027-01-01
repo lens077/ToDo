@@ -1,3 +1,4 @@
+import { ArticleQuickActions, ShelfPicker, FolderPlus } from './InboxArticleActions';
 import * as React from 'react';
 import { createTextAnnotator, type TextAnnotation, type TextAnnotator } from '@recogito/text-annotator';
 import type { ReadingModel } from '../hooks/useReading';
@@ -592,6 +593,7 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
   };
 
   const busy = model.busy.has(detail.id);
+  const [assignFolder,setAssignFolder]=React.useState(false);
   const shownPercent = state === 'read' ? 100 : livePercent;
 
   return (
@@ -620,9 +622,8 @@ export function ReaderView({ detail, model }: ReaderViewProps) {
           </p>
         </div>
         <div className="reader__actions">
-          <button type="button" className="reader__open text-action" onClick={() => void desktop.openExternal(detail.url)} title={detail.url}>
-            <Icon name="external" /> 在浏览器打开
-          </button>
+          <div className="r6-reader-actions"><ArticleQuickActions id={detail.id} url={detail.url} text={detail.markdown || (detail.content_html ? new DOMParser().parseFromString(detail.content_html,'text/html').body.textContent || '' : '')} /><button title="添加到目录" aria-label="添加到目录" onClick={()=>setAssignFolder(true)}><FolderPlus/></button></div>
+          {assignFolder&&<ShelfPicker id={detail.id} onClose={()=>setAssignFolder(false)}/>}
           {state === 'read' ? (
             <button type="button" className="text-action" disabled={busy} onClick={() => void model.setRead(detail.id, false)}>
               <Icon name="refresh" /> 标为未读

@@ -1669,3 +1669,14 @@ r4基线568be66；独立Kotlin生产类 JVM probe 19断言、TS/build、Android 
 - Impeccable doctor 指向目标文件实测 6 项（sidecar 陈旧、品牌文档路径失效、virgo 色值漂移、DESIGN 过长、buildPath 未设置、hook 未装）；本轮不改其他产品/全局设计文档，不虚报门禁通过。make design-check 在该精确基线没有目标，未绕过；另做实际 Chromium 截图、尺寸与真实原生命令回归。证据见候选工作区 apps/desktop/.scratch/r07-fidelity/，原设计稿及用户原工作区不改。
 - USB 仅只读核实正式包 v0.1.3/1005，未读取私人内容或安装；最终本轮视觉通过范围为实际 Vite 应用+Chromium合成数据（BlockSuite真实编辑引擎，Tauri bridge mock），不代替实际Android/iOS WebView、物理平板笔、生产发布或用户验收。
 - 最终前端构建成功；方案迁移/排序单测 6/6；稳定产物真实 Chromium 17/17（格式、混排、手写、设置/排序、5 视口双主题及短横屏），新增独立方案新建/改名/重载持久化/删除确认路径 1/1；任务契约 check 与 git diff --check 通过。另一次运行与本轮重建产物重叠造成 1 次加载失败，保留 e2e-overlap.log；最终固定产物复测全部通过。
+
+## 2027-01-01 · R06 收件与 R07 手写集成
+
+- 对照稿：Virgo-精简与离线收件-R06-设计.html（SHA-256 17389aeaf3e3e0c6947f687e847495681df12416e5ab65030cb1c69758be4557）。
+- Chromium 的两份 spec：收件界面以受控桥接输入驱动真实 React，随记使用真实 BlockSuite。320/390/768/1440 CSS px，含浅深色、筛选、目录归类、删除取消确认、实际剪贴板与弹性搜索；真实笔迹块在正文中段和空段插入、保留 ID 重编辑、撤销、取消、存储重开。
+- 分别核验原生层：4 个 desktop/reading 测试，57 个 core/reading 相关测试；本地 HTTP fixture 验证断网入 SQLite、重开去重、联网后通过配置的代理取得正文。浏览器的受控桥接不代替端到端设备验收。
+- 此轮未将应用安装到用户手机，亦未验证 Android 系统分享面板和压感设备。
+- 最终门禁：`make check-quick` 63 秒通过（workspace Rust fmt、clippy、tests，桌面与静态站构建）。两个聚焦 Chromium spec 共 15/15，18.1 秒。
+- 目录补验：新增 reading.sqlite 目录、关系与一次性迁移标记，创建和归类同一事务；WebView 旧格式只在原生提交后清除。目录原生 2/2：关库后仅复制 reading.sqlite 至全新目录可恢复；坏迁移不留下部分行或迁移标记；重启、去重、事务回滚与外键级联通过。补后 Chromium 15/15（18.3 秒），第二次全仓 make check-quick 亦通过（98 秒）。布局偏好仍为 WebView 级数据，不宣称跨端同步或备份服务。
+- 15:55 用户确认整版，只调卡片分类标签：文字 12px、色块高 20px、水平 4px，触控行保留 44px；不改变布局分配，标签仍可键盘定位。320px 沿用目录收纳，390/768/1440 验证实际尺寸与键盘操作。
+- 最终标签实际 Chromium 用例 15/15（17.3 秒），浅/深色四宽与卡片细节均留有图像；实机触摸、系统分享和手写压感仍待用户体验验收。

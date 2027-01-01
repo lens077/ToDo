@@ -7,6 +7,7 @@ use crate::sync;
 use crate::workspace::WorkspaceState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 use todo_core::Capture;
@@ -100,12 +101,32 @@ pub fn reading_list(state: State<'_, ReadingState>) -> Result<Vec<ReadingArticle
     state.store()?.list().map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub fn reading_change_shelves(
+    state: State<'_, ReadingState>,
+    change: todo_core::ShelfChange,
+) -> Result<Vec<todo_core::ReadingShelf>, String> {
+    state
+        .store()?
+        .change_shelves(change)
+        .map_err(|error| error.to_string())
+}
+
 /// How many pages are fetched and extracted at the same time. Batch imports
 /// queue everything at once; this keeps the phone and the sites from being
 /// hammered while every row already shows as「解析中」.
 const MAX_PARSE_WORKERS: usize = 3;
 
 static PARSE_GATE: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+// Cold-start deep links may arrive before the WebView knows whether this
+// device is online. Persist first; let the first connectivity signal drain.
+static PARSE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn reading_set_parse_enabled(enabled: bool) {
+    PARSE_ENABLED.store(enabled, Ordering::Release);
+}
+
 static ACTIVE_PARSES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 fn parse_gate() -> &'static (Mutex<usize>, Condvar) {
@@ -148,6 +169,9 @@ pub struct ParsedEvent {
 /// Fetches the body off the UI thread and reports the outcome. The row is
 /// already in the library, so a failure only flips its badge — the link stays.
 fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
+    if !PARSE_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
     let active = ACTIVE_PARSES.get_or_init(|| Mutex::new(HashSet::new()));
     if !active
         .lock()
@@ -158,6 +182,11 @@ fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
     }
     tauri::async_runtime::spawn_blocking(move || {
         acquire_slot();
+        if !PARSE_ENABLED.load(Ordering::Acquire) {
+            release_slot();
+            active.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            return;
+        }
         // Restarted or queued records must not retain a stale proxy hint.
         let hint = if store.queued_route(&id).ok() == Some(ReadingNetworkRoute::Proxy) {
             "正在通过本机代理解析…"
@@ -180,6 +209,11 @@ fn spawn_parse(app: AppHandle, store: ReadingStore, id: String) {
             Ok(_) => ParsedEvent {
                 id: id.clone(),
                 status: "ok",
+                error: None,
+            },
+            Err(_) if !PARSE_ENABLED.load(Ordering::Acquire) => ParsedEvent {
+                id: id.clone(),
+                status: "pending",
                 error: None,
             },
             Err(error) => {
@@ -255,6 +289,16 @@ pub fn handle_share_open(app: &AppHandle, url: &str) -> bool {
         Some(state) => match state.store() {
             Ok(store) => match store.add_pending(&target) {
                 Ok(detail) => {
+                    // Saving from another app updates an already-open inbox even
+                    // when no parser may run while offline or paused.
+                    let _ = app.emit(
+                        "reading://parsed",
+                        ParsedEvent {
+                            id: detail.article.id.clone(),
+                            status: "pending",
+                            error: None,
+                        },
+                    );
                     if detail.article.parse_status == "pending" {
                         spawn_parse(app.clone(), store.clone(), detail.article.id.clone());
                     }
@@ -362,10 +406,20 @@ pub fn reading_resume_pending(
     state: State<'_, ReadingState>,
     app: AppHandle,
 ) -> Result<u32, String> {
-    /// 启动时最多补跑几条失败解析：退避到期不等于要立刻全部重来。
-    const RETRY_BUDGET: usize = 3;
-
     let store = state.store()?;
+    let ids = resume_candidates(&store, PARSE_ENABLED.load(Ordering::Acquire))?;
+    let count = ids.len() as u32;
+    for id in ids {
+        spawn_parse(app.clone(), store.clone(), id);
+    }
+    Ok(count)
+}
+
+fn resume_candidates(store: &ReadingStore, enabled: bool) -> Result<Vec<String>, String> {
+    const RETRY_BUDGET: usize = 3;
+    if !enabled {
+        return Ok(Vec::new());
+    }
     let mut ids = store.pending_ids().map_err(|error| error.to_string())?;
     let due = store
         .due_retry_ids(RETRY_BUDGET)
@@ -376,11 +430,7 @@ pub fn reading_resume_pending(
             Err(error) => eprintln!("reading retry mark failed: {id}: {error}"),
         }
     }
-    let count = ids.len() as u32;
-    for id in ids {
-        spawn_parse(app.clone(), store.clone(), id);
-    }
-    Ok(count)
+    Ok(ids)
 }
 
 #[tauri::command]
@@ -1005,6 +1055,101 @@ pub fn migrate_capture_inbox_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_queue_survives_relaunch_without_spending_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path().to_path_buf());
+        let url = "https://example.invalid/offline-note";
+        let one = store
+            .add_pending_with_route(url, ReadingNetworkRoute::Proxy)
+            .unwrap()
+            .article
+            .id;
+        let again = store.add_pending(url).unwrap().article.id;
+        assert_eq!(one, again);
+        assert!(resume_candidates(&store, false).unwrap().is_empty());
+        drop(store);
+        let reopened = ReadingStore::new(dir.path().to_path_buf());
+        assert_eq!(reopened.get(&one).unwrap().article.parse_status, "pending");
+        assert_eq!(
+            reopened.queued_route(&one).unwrap(),
+            ReadingNetworkRoute::Proxy
+        );
+        assert!(reopened.due_retry_ids(4).unwrap().is_empty());
+        assert_eq!(resume_candidates(&reopened, true).unwrap(), vec![one]);
+    }
+
+    // The only network endpoint used by this test is a local fixture proxy.
+    // A saved link is first read back while offline, then actually extracted.
+    #[test]
+    fn resumed_offline_link_reaches_reader_and_keeps_id() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReadingStore::new(dir.path());
+        store
+            .save_network_settings(ReadingNetworkSettings {
+                timeout_secs: 3,
+                proxy_on_timeout: false,
+                proxy_url: proxy,
+            })
+            .unwrap();
+        let url = "http://virgo-offline-fixture.test/article";
+        let id = store
+            .add_pending_with_route(url, ReadingNetworkRoute::Proxy)
+            .unwrap()
+            .article
+            .id;
+        assert!(resume_candidates(&store, false).unwrap().is_empty());
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let worker = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            loop {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        socket
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut request = [0u8; 2048];
+                        let n = socket.read(&mut request).unwrap();
+                        assert!(String::from_utf8_lossy(&request[..n])
+                            .contains("virgo-offline-fixture.test/article"));
+                        let html="<html><head><title>Offline fixture</title></head><body><article><h1>Offline fixture</h1><p>A durable note is made available to its reader after connectivity returns. This article was downloaded through a loopback fixture, not the public Internet.</p></article></body></html>";
+                        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",html.len(),html).unwrap();
+                        break;
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && started.elapsed() < Duration::from_secs(5) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("fixture did not receive expected fetch: {e}"),
+                }
+            }
+        });
+        drop(store);
+        let reopened = ReadingStore::new(dir.path());
+        assert_eq!(
+            resume_candidates(&reopened, true).unwrap(),
+            vec![id.clone()]
+        );
+        reopened.refetch_with_proxy_notice(&id, || {}).unwrap();
+        worker.join().unwrap();
+        let persisted = ReadingStore::new(dir.path()).get(&id).unwrap();
+        assert_eq!(persisted.article.parse_status, "ok");
+        assert_eq!(persisted.article.id, id);
+        assert!(persisted.content_html.contains("durable note"));
+        assert!(reopened.pending_ids().unwrap().is_empty());
+    }
 
     // Tauri's own IPC dispatch/serde + real temporary SQLite. The MockRuntime
     // does not launch a native WebView or call application setup/plugins.

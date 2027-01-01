@@ -112,11 +112,25 @@ export function useReading() {
     // Start resumed parses only after subscribing, so even an immediate result
     // has an observer. On registration failure, pending-reader reconciliation
     // below still rechecks the authoritative store.
-    void ready.then(() => {
-      if (!cancelled) void reading.resumePending().catch(() => {});
-    });
+    let transitions = Promise.resolve();
+    const updateNetwork = () => {
+      // Serialize rapid offline/online and pause events before draining.
+      transitions = transitions.then(async () => {
+        if (cancelled) return;
+        const enabled = navigator.onLine !== false && localStorage.getItem('virgo.reading.queue-paused') !== '1';
+        await reading.setParseEnabled(enabled);
+        if (enabled && !cancelled) await reading.resumePending();
+      }).catch(() => {});
+    };
+    window.addEventListener('online', updateNetwork);
+    window.addEventListener('offline', updateNetwork);
+    window.addEventListener('virgo:queue-change', updateNetwork);
+    void ready.then(updateNetwork);
     return () => {
       cancelled = true;
+      window.removeEventListener('online', updateNetwork);
+      window.removeEventListener('offline', updateNetwork);
+      window.removeEventListener('virgo:queue-change', updateNetwork);
       stop?.();
     };
   }, [refresh, loadReaderDetail]);

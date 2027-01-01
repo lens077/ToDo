@@ -1,3 +1,4 @@
+import {preferences,savePreferences} from '../lib/inboxLibrary';
 import * as React from 'react';
 import { EXPORT_NAMING_MODES, LAYOUT_DENSITIES, OPEN_SESSION_MODES, defaultAppSettings, useAppSettings } from '../lib/appSettings';
 import { readProviderSettings } from '../lib/providerSettings';
@@ -9,6 +10,7 @@ import { ReadingNetworkSettingsPanel } from './ReadingNetworkSettingsPanel';
 import { navItems, type MainView } from './Sidebar';
 
 interface SettingsDialogProps {
+  slim?: boolean;
   onClose: () => void;
   onOpenProviderSettings: () => void;
   /** Onboarding-spec §7.1: the wizard is opt-in and only reachable from here. */
@@ -20,8 +22,9 @@ interface SettingsDialogProps {
   initialSection?: 'tabs' | null;
 }
 
-export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, activeView, onChangeView, initialSection }: SettingsDialogProps) {
+export function SettingsDialog({ slim, onClose, onOpenProviderSettings, onOpenWizard, activeView, onChangeView, initialSection }: SettingsDialogProps) {
   const [settings, update] = useAppSettings();
+  const [rows,setRows]=React.useState(()=>preferences().rows),[minRows,setMinRows]=React.useState(()=>preferences().minRows);
   // 随记迁移（A′）：inbox.md 一次性并入阅读库；命令只在桌面 Tauri 运行时存在。
   const [inboxMigration, setInboxMigration] = React.useState<{ running: boolean; report: string | null }>({ running: false, report: null });
   const tauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -88,7 +91,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
         </header>
 
         <div className="settings-body">
-          {onOpenWizard && (
+          {!slim && onOpenWizard && (
             <section className="settings-group" aria-labelledby="settings-onboarding">
               <h3 id="settings-onboarding">首次使用？</h3>
               <div className="settings-row">
@@ -103,7 +106,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
             </section>
           )}
 
-          <section className="settings-group" aria-labelledby="settings-safety">
+          {!slim&&<section className="settings-group" aria-labelledby="settings-safety">
             <h3 id="settings-safety">操作确认</h3>
             <label className="settings-row">
               <span className="settings-row__copy">
@@ -121,7 +124,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
                 <span className="switch__track" aria-hidden="true" />
               </span>
             </label>
-          </section>
+          </section>}
 
           <section className="settings-group" aria-labelledby="settings-clipboard">
             <h3 id="settings-clipboard">剪贴板</h3>
@@ -146,6 +149,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
             </label>
           </section>
 
+          {slim&&<section className="settings-group"><h3>收件箱目录</h3><label className="settings-row">目录最少行数<select aria-label="目录最少行数" value={minRows} onChange={e=>{const min=Number(e.target.value),max=Math.max(min,rows);savePreferences({...preferences(),minRows:min,rows:max});setRows(max);setMinRows(min);}}>{[1,2,3].map(n=><option key={n} value={n}>{n} 行</option>)}</select></label><label className="settings-row">目录最多行数<select aria-label="目录最多行数" value={rows} onChange={e=>{const rows=Number(e.target.value);const min=Math.min(rows,minRows);savePreferences({...preferences(),rows,minRows:min});setRows(rows);setMinRows(min);}}>{[1,2,3].map(n=><option key={n} value={n}>{n} 行</option>)}</select></label></section>}
           <ReadingNetworkSettingsPanel />
 
           <section className="settings-group" aria-labelledby="settings-export-naming">
@@ -237,7 +241,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
             </div>
           </section>
 
-          <section className="settings-group" aria-labelledby="settings-open-session">
+          {!slim&&<section className="settings-group" aria-labelledby="settings-open-session">
             <h3 id="settings-open-session">打开会话</h3>
             <div className="settings-row settings-row--stack">
               <span className="settings-row__copy">
@@ -260,9 +264,9 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
                 ))}
               </div>
             </div>
-          </section>
+          </section>}
 
-          <section className="settings-group" aria-labelledby="settings-model">
+          {!slim&&<section className="settings-group" aria-labelledby="settings-model">
             <h3 id="settings-model">语义对账</h3>
             <div className="settings-row">
               <span className="settings-row__copy">
@@ -275,7 +279,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
                 配置模型…
               </button>
             </div>
-          </section>
+          </section>}
 
           {tauriRuntime && (
           <section className="settings-group" aria-labelledby="settings-inbox-migration">
@@ -331,7 +335,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
             </label>
           </section>
 
-          {onChangeView && (
+          {!slim && onChangeView && (
             <MobileTabBarEditor
               order={settings.mobileTabBar.order}
               onChange={(order) => update({ mobileTabBar: { order, version: 2 } })}
@@ -340,7 +344,7 @@ export function SettingsDialog({ onClose, onOpenProviderSettings, onOpenWizard, 
             />
           )}
 
-          {onChangeView && (
+          {!slim && onChangeView && (
             <section className="settings-group settings-views" aria-labelledby="settings-views">
               <h3 id="settings-views">更多视图</h3>
               <span className="settings-views__hint">底部导航栏只放最常用的几项，其余视图从这里进入。</span>

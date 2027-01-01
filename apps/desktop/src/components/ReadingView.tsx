@@ -1,28 +1,20 @@
+import { InboxLibrary } from './InboxLibrary';
 import * as React from 'react';
-import type { InboxKindFilter, ReadingModel } from '../hooks/useReading';
-import { absoluteTime, relativeTime, relativeTimeWithDate } from '../lib/ai';
+import type { ReadingModel } from '../hooks/useReading';
 import {
   BATCH_SCOPE_LABEL,
   extractBatchUrls,
   normalizeInputUrl,
-  READING_FILTER_LABEL,
   countByState,
-  coverSource,
   hostOf,
   reading,
-  readingState,
   type BatchScope,
-  type ReadingArticle,
-  type ReadingFilter,
   type ReadingNetworkRoute,
 } from '../lib/reading';
 import { Icon } from './Icon';
-import { NoteWorkspace, clearNoteInk, flushNoteText, flushNoteInk } from './NoteWorkspace';
-import { noteDraftFor, discardNoteDraft } from '../lib/noteDraft';
 import { ReaderContextMenu } from './ReaderContextMenu';
 import { MobileSavedActions } from './MobileSavedActions';
 import { useArticleExport, openExportedFile, openExportedDir, DIR_MISSING_MESSAGE, type ExportNotice } from '../hooks/useArticleExport';
-import { listExportRecords, clearExportRecord, type ReadingExportRecord } from '../lib/readingExportRecords';
 import { isAndroidRuntime } from '../lib/platform';
 import { useAppSettings } from '../lib/appSettings';
 import {
@@ -43,285 +35,9 @@ import {
 } from '../lib/readingSync';
 import { authBridge } from '../lib/auth';
 
-interface ReadingViewProps {
-  model: ReadingModel;
-  /** 随记视图（分拣面板）入口：随记视图已移出导航，从这里进（设计稿 §6）。 */
-  onOpenTriage: () => void;
-}
-
-const FILTER_ORDER: ReadingFilter[] = ['all', 'unread', 'reading', 'read'];
-const KIND_ORDER: InboxKindFilter[] = ['all', 'article', 'note'];
-const KIND_LABEL: Record<InboxKindFilter, string> = { all: '全部', article: '文章', note: '随记' };
-
-function Cover({ article }: { article: ReadingArticle }) {
-  const [failed, setFailed] = React.useState(false);
-  const source = coverSource(article);
-  if (!source || failed) {
-    return (
-      <span className="reading-card__cover reading-card__cover--empty" aria-hidden="true">
-        <Icon name="book" />
-      </span>
-    );
-  }
-  return <img className="reading-card__cover" src={source} alt="" loading="lazy" onError={() => setFailed(true)} />;
-}
-
-interface ReadingCardProps {
-  article: ReadingArticle;
-  busy: boolean;
-  opening: boolean;
-  /** 上一次另存为留下的包裹目录记录；有记录时卡片常驻「打开目录」。 */
-  savedDir: ReadingExportRecord | null;
-  onOpen: (id: string) => void;
-  onSetRead: (id: string, read: boolean) => void;
-  onRemove: (id: string) => void;
-  onRetry: (id: string) => void;
-  /** 常驻「打开目录」：失败时由调用方切换成「重新下载」提示。 */
-  onOpenSavedDir: (record: ReadingExportRecord) => void;
-  onResaveHtml: (id: string) => void;
-  /** 右键卡片直接弹「另存为」菜单，不必先进文章（sv2md9）。 */
-  onExportMenu: (id: string, position: { x: number; y: number }) => void;
-}
-
-/** 微信的 og:description 是「原创 作者 公众号」连排，主次作者之间补间隔符。 */
-function displayExcerpt(excerpt: string): string {
-  return excerpt.replace(/^(原创[，,]?\s*)(\S+)\s+(.+)$/, '$1$2 · $3');
-}
-
-function ReadingCard({ article, busy, opening, savedDir, onOpen, onSetRead, onRemove, onRetry, onOpenSavedDir, onResaveHtml, onExportMenu }: ReadingCardProps) {
-  const state = readingState(article);
-  const percent = state === 'read' ? 100 : article.progress_percent;
-  const parsing = article.parse_status === 'pending';
-  const failed = article.parse_status === 'failed';
-  const unavailable = parsing || failed;
-  const action =
-    state === 'read' ? '重读' : state === 'reading' ? `继续阅读 · ${article.progress_percent}%` : '开始阅读';
-  return (
-    <article
-      className={`reading-card reading-card--${state}${busy ? ' is-busy' : ''}${unavailable ? ' is-unparsed' : ''}`}
-      data-testid="reading-card"
-      data-article={article.id}
-      data-parse-status={article.parse_status}
-      aria-label={article.title}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        onExportMenu(article.id, { x: event.clientX, y: event.clientY });
-      }}
-    >
-      <button type="button" className="reading-card__open" onClick={() => onOpen(article.id)} disabled={busy || opening || unavailable} aria-label={`打开：${article.title}`}>
-        <Cover article={article} />
-        <span className="reading-card__body">
-          <span className="reading-card__title">{article.title}</span>
-          {article.excerpt && <span className="reading-card__excerpt">{displayExcerpt(article.excerpt)}</span>}
-          {(failed || parsing) && article.parse_error && (
-            <span className="reading-card__parse-reason" title={article.parse_error}>{article.parse_error}</span>
-          )}
-          <span className="reading-card__meta">
-            {parsing && <span className="reading-card__parse reading-card__parse--pending">解析中…</span>}
-            {failed && <span className="reading-card__parse reading-card__parse--failed">解析失败</span>}
-            <span title={article.url}>{article.site_name || hostOf(article.url)}</span>
-            {article.word_count > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{article.reading_minutes} 分钟</span>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            <time dateTime={new Date(article.added_at).toISOString()} title={absoluteTime(article.added_at)}>
-              {relativeTimeWithDate(article.added_at)}
-            </time>
-            {article.annotation_count > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                {/* annotation_count 是标记总数，不是写了笔记的条数；按标记数说，
-                    和阅读页「标记与笔记」页头一致。 */}
-                <span className="reading-card__notes"><Icon name="capture" />{article.annotation_count} 处标记</span>
-              </>
-            )}
-          </span>
-        </span>
-      </button>
-      <div className="reading-card__side">
-        {unavailable ? (
-          failed ? (
-            <button type="button" className="text-action text-action--primary" disabled={busy} onClick={() => onRetry(article.id)}>
-              重试解析
-            </button>
-          ) : (
-            <span className="reading-chip reading-chip--pending">解析中…</span>
-          )
-        ) : state === 'read' ? (
-          <span className="reading-chip reading-chip--read"><Icon name="check" />已读</span>
-        ) : (
-          <button type="button" className={`text-action${state === 'reading' ? ' text-action--primary' : ''}`} disabled={busy || opening} onClick={() => onOpen(article.id)}>
-            {opening ? '打开中…' : action}
-          </button>
-        )}
-        {savedDir && (
-          <div className="reading-card__saved">
-            {isAndroidRuntime() ? (
-              <details className="reading-mobile-saved-menu">
-                <summary className="reading-chip reading-chip--saved" title={savedDir.dir}><Icon name="folder" />已保存</summary>
-                <MobileSavedActions record={savedDir} onResave={() => onResaveHtml(savedDir.articleId)} />
-              </details>
-            ) : (
-              <span className="reading-chip reading-chip--saved" title={savedDir.dir}><Icon name="folder" />已保存</span>
-            )}
-            {/* Android 的导出落在 MediaStore/SAF 里，没有可按路径打开的目录。 */}
-            {!isAndroidRuntime() && (
-              <button
-                type="button"
-                className="text-action"
-                onClick={() => onOpenSavedDir(savedDir)}
-                title={`打开目录：${savedDir.dir}`}
-              >
-                <Icon name="folder" /> 打开目录
-              </button>
-            )}
-          </div>
-        )}
-        <div className="reading-card__tools">
-          {/* 触屏没有右键：Android 上给每张卡一个显式「另存为」入口。 */}
-          {isAndroidRuntime() && (
-            <button
-              type="button"
-              className="icon-action"
-              disabled={busy}
-              data-tip="另存为：保存到下载目录或你选择的其他目录"
-              aria-label={`另存为：${article.title}`}
-              onClick={(event) => onExportMenu(article.id, { x: event.clientX, y: event.clientY })}
-            >
-              <Icon name="save" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-action"
-            disabled={busy || parsing}
-            data-tip={parsing ? '解析中…' : '重新解析：重新抓取正文与图片，笔记与上下文保留'}
-            aria-label={`重新解析：${article.title}`}
-            onClick={() => onRetry(article.id)}
-          >
-            <Icon name="refresh" />
-          </button>
-          <button
-            type="button"
-            className="icon-action"
-            disabled={busy}
-            data-tip={state === 'read' ? '标为未读：回到未读列表' : '标为已读：直接完成，不再出现在待读里'}
-            aria-label={state === 'read' ? `标为未读：${article.title}` : `标为已读：${article.title}`}
-            onClick={() => onSetRead(article.id, state !== 'read')}
-          >
-            <Icon name={state === 'read' ? 'refresh' : 'check'} />
-          </button>
-          <button
-            type="button"
-            className="icon-action"
-            disabled={busy}
-            data-tip="删除：移出阅读库，本地正文、图片与笔记一并删除"
-            aria-label={`删除：${article.title}`}
-            onClick={() => {
-              if (window.confirm(`删除「${article.title}」？本地正文、图片与笔记都会一并删除。`)) onRemove(article.id);
-            }}
-          >
-            <Icon name="trash" />
-          </button>
-        </div>
-      </div>
-      <span className="reading-card__progress" aria-hidden="true">
-        <span style={{ width: `${percent}%` }} />
-      </span>
-    </article>
-  );
-}
-/** 随记卡（统一收件箱 A′）：没有封面与进度，点击进编辑抽屉。 */
-function NoteCard({
-  article,
-  busy,
-  onEdit,
-  onRemove,
-}: {
-  article: ReadingArticle;
-  busy: boolean;
-  onEdit: (id: string) => void;
-  onRemove: (id: string) => void;
-}) {
-  return (
-    <article
-      className="reading-card reading-card--note"
-      data-testid="reading-card"
-      data-article={article.id}
-      aria-label={`随记：${article.title}`}
-    >
-      <button type="button" className="reading-card__open" onClick={() => onEdit(article.id)} disabled={busy} aria-label={`编辑随记：${article.title}`}>
-        <span className="reading-card__note-pad" aria-hidden="true">MD</span>
-        <span className="reading-card__body">
-          <span className="reading-card__title">
-            <span className="inbox-kind inbox-kind--note">随记</span> {article.title}
-          </span>
-          {article.excerpt && <span className="reading-card__excerpt">{article.excerpt}</span>}
-          <span className="reading-card__meta">
-            <time dateTime={new Date(article.updated_at ?? article.added_at).toISOString()} title={absoluteTime(article.updated_at ?? article.added_at)}>
-              {relativeTimeWithDate(article.updated_at ?? article.added_at)}
-            </time>
-            {article.updated_at !== null && article.updated_at !== article.added_at && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inbox-kind inbox-kind--note">已编辑</span>
-              </>
-            )}
-          </span>
-        </span>
-      </button>
-      <div className="reading-card__side">
-        <div className="reading-card__tools">
-          <button
-            type="button"
-            className="icon-action"
-            disabled={busy}
-            data-tip="编辑随记：Markdown 源码直编，保存后全端可见"
-            aria-label={`编辑随记：${article.title}`}
-            onClick={() => onEdit(article.id)}
-          >
-            <Icon name="capture" />
-          </button>
-          <button
-            type="button"
-            className="icon-action"
-            disabled={busy}
-            data-tip="删除：移出收件箱"
-            aria-label={`删除随记：${article.title}`}
-            onClick={() => {
-              if (window.confirm(`删除随记「${article.title}」？`)) onRemove(article.id);
-            }}
-          >
-            <Icon name="trash" />
-          </button>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-/** Full-size workspace inside the existing inbox modal; closure waits for pending writes. */
-function NoteDrawer({ id, draft, persist, onDelete, onClose }: {
-  id: string; draft: string;
-  persist: (id: string, text: string, expected: string,rich?:import('../lib/noteDraft').RichRevision) => Promise<boolean>;
-  onDelete: () => void | Promise<void>; onClose: () => void;
-}) {
-  const dialogRef = React.useRef<HTMLDialogElement>(null);
-  const close = async () => {
-    const entry = noteDraftFor(id, draft, (text, expected,rich) => persist(id, text, expected,rich));
-    if (await flushNoteText(id)&&await entry.flush()&&await flushNoteInk(id)) onClose();
-  };
-  React.useEffect(() => { dialogRef.current?.showModal(); }, []);
-  return <dialog ref={dialogRef} className="inbox-drawer note-dialog" aria-label="编辑随记" onCancel={event=>{event.preventDefault();void close();}}>
-    <div className="note-dialog__head"><span>随记工作台</span><button type="button" className="icon-action" aria-label="关闭" onClick={()=>void close()}><Icon name="close"/></button></div>
-    <NoteWorkspace key={id} id={id} initial={draft} persist={persist} onClose={onClose} onDelete={onDelete}/>
-  </dialog>;
-}
-
-export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
+export function ReadingView({model}:{model:ReadingModel}) {
+  const [online,setOnline] = React.useState(navigator.onLine);
+  React.useEffect(()=>{ const update=()=>setOnline(navigator.onLine);window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};},[]);
   const [draft, setDraft] = React.useState('');
   const [networkRoute, setNetworkRoute] = React.useState<ReadingNetworkRoute>('auto');
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -330,18 +46,10 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
   const [batchDraft, setBatchDraft] = React.useState('');
   const [clipboard, setClipboard] = React.useState<ClipboardCandidate | null>(null);
   const [settings] = useAppSettings();
-  // 随记编辑抽屉：id + 当前 Markdown 草稿；「转为任务」走随记视图的分拣面板（§6）。
-  const [noteEdit, setNoteEdit] = React.useState<{ id: string; title: string; markdown: string; lastEdited: number | null } | null>(null);
   // 列表卡片右键另存为（sv2md9）：菜单记录文章与弹出位置，导出结果与阅读页同一套提示。
   const [exportMenu, setExportMenu] = React.useState<{ id: string; x: number; y: number } | null>(null);
   const [exportNotice, setExportNotice] = React.useState<ExportNotice | null>(null);
-  // 已保存记录：导出成功后刷新，卡片据此常驻「打开目录」，提示条消失也找得回。
-  const [savedRecords, setSavedRecords] = React.useState<Record<string, ReadingExportRecord>>(() => listExportRecords());
-  const reportExportNotice = React.useCallback((notice: ExportNotice) => {
-    setExportNotice(notice);
-    // 成功（status）或目录失效后重存成功，都要让卡片跟上最新记录。
-    if (notice.kind === 'status') setSavedRecords(listExportRecords());
-  }, []);
+  const reportExportNotice = React.useCallback((notice:ExportNotice)=>setExportNotice(notice),[]);
   // 「复制路径」点了之后按钮短暂显示「已复制」，让用户知道剪贴板里是目录绝对路径。
   const [copiedPath, setCopiedPath] = React.useState(false);
   const copyExportPath = React.useCallback(async (dir: string) => {
@@ -355,20 +63,6 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
     }
   }, []);
   const { exportArticle, exportBusy } = useArticleExport(reportExportNotice);
-  // 卡片常驻「打开目录」：Rust 侧只放行已存在的目录，打开失败即目录被移动
-  // 或删除——切到「重新下载」提示，按上次的格式与文章 id 重存一遍。
-  const openSavedDirFromCard = React.useCallback(async (record: ReadingExportRecord) => {
-    try {
-      await reading.openSavedDir(record.dir);
-    } catch {
-      setExportNotice({
-        kind: 'dir-missing',
-        message: DIR_MISSING_MESSAGE,
-        dir: record.dir,
-        redownload: { id: record.articleId, format: record.format },
-      });
-    }
-  }, []);
   // 带「打开」按钮的成功通知停留更久，其余 6 秒。
   React.useEffect(() => {
     if (!exportNotice) return undefined;
@@ -437,18 +131,12 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
       return;
     }
     // A′ 分流：识别出链接 → 文章（后台解析）；其余文本 → 随记（Markdown 直存）。
-    const saved = detectedUrl
-      ? await model.add(detectedUrl, networkRoute)
-      : await model.noteAppend(draft);
+    const saved = await model.add(detectedUrl || draft, networkRoute);
     if (saved) {
       setDraft('');
       inputRef.current?.focus();
     }
   };
-
-  const countFor = (filter: ReadingFilter) => (filter === 'all' ? model.articles.length : counts[filter]);
-  const countForKind = (kind: InboxKindFilter) =>
-    kind === 'all' ? model.articles.length : kindCounts[kind];
 
   /** A′ 工具行「打开文件」：dialog 选本地文件 → 导入管线（html/md 文章、txt 随记）。 */
   const openLocalFile = async () => {
@@ -460,25 +148,6 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
     });
     if (!path || Array.isArray(path)) return;
     await model.importFile(path);
-  };
-
-  /** 随记编辑抽屉：拉取 Markdown 草稿（随记没有阅读页，不走 openArticle）。 */
-  const editNote = async (id: string) => {
-    try {
-      const detail = await model.getDetail(id);
-      setNoteEdit({ id: detail.id, title: detail.title, markdown: detail.markdown ?? '', lastEdited: detail.updated_at });
-    } catch (caught) {
-      void caught; // 取稿失败保持抽屉关闭，错误由下一次操作提示
-    }
-  };
-
-  const removeNote = async () => {
-    if (!noteEdit) return;
-    if (!window.confirm(`删除随记「${noteEdit.title}」？`)) return;
-    if (!(await model.remove(noteEdit.id))) return;
-    discardNoteDraft(noteEdit.id);
-    clearNoteInk(noteEdit.id);
-    setNoteEdit(null);
   };
 
   const importCurrentBrowserPage = async () => {
@@ -496,11 +165,11 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
         <h1>收件箱</h1>
         <span className="inbox-stats">
           <span><b>{kindCounts.article}</b> 文章</span>
-          <span className="inbox-stats__sep" aria-hidden="true">·</span>
-          <span><b>{kindCounts.note}</b> 随记</span>
+
           <span className="inbox-stats__sep" aria-hidden="true">·</span>
           <span><b>{counts.unread}</b> 未读</span>
         </span>
+        <span className="r6-net" role="status">{online?'已联网':'离线 · 本地可用'}</span>
         <SyncControl disabled={model.adding || model.batch.running} onSynced={model.refresh} inHeader />
       </header>
 
@@ -520,8 +189,8 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
           autoComplete="off"
           spellCheck={false}
           name="inbox"
-          placeholder={narrow ? '粘贴链接或打字记随记' : '粘贴链接存文章，打字记随记'}
-          aria-label="收件箱输入：链接存文章，文本记随记"
+          placeholder="粘贴文章链接"
+          aria-label="文章链接"
           value={draft}
           disabled={model.adding}
           onChange={(event) => {
@@ -530,15 +199,15 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
           }}
         />
         <button type="submit" className="solid-action" disabled={model.adding || !draft.trim()}>
-          {model.adding ? '处理中…' : isLinkDraft ? '添加文章' : '存入随记'}
+          {model.adding ? '保存中…' : '保存链接'}
         </button>
         <div className="inbox-add__foot">
           <span
             className={`inbox-hint${draft.trim() ? (isLinkDraft ? ' is-link' : ' is-note') : ''}`}
-            style={{ visibility: draft.trim() ? 'visible' : 'hidden' }}
+
             role="status"
           >
-            {isLinkDraft ? '检测到链接 → 存为文章，正文自动抓取解析' : '直接打字 → 存入随记'}
+            先保存到本机，联网后解析
           </span>
           {(isLinkDraft || batchOpen || clipboard) && (
             <label className="reading-route-choice">
@@ -629,49 +298,6 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
         </div>
       )}
 
-      <div className="reading-toolbar">
-        <div className="due-summary reading-filters">
-          <div className="due-summary" role="group" aria-label="按类型筛选">
-            {KIND_ORDER.map((kind) => (
-              <button
-                type="button"
-                key={kind}
-                className={`due-summary__chip${model.kindFilter === kind ? ' is-active' : ''}`}
-                aria-pressed={model.kindFilter === kind}
-                onClick={() => model.setKindFilter(kind)}
-              >
-                <span>{KIND_LABEL[kind]}</span>
-                <strong>{countForKind(kind)}</strong>
-              </button>
-            ))}
-          </div>
-          <span className="reading-filters__divider" aria-hidden="true" />
-          <div className="due-summary" role="group" aria-label="按阅读状态筛选">
-            {FILTER_ORDER.map((filter) => (
-              <button
-                type="button"
-                key={filter}
-                className={`due-summary__chip${model.filter === filter ? ' is-active' : ''}`}
-                aria-pressed={model.filter === filter}
-                onClick={() => model.setFilter(filter)}
-              >
-                <span>{READING_FILTER_LABEL[filter]}</span>
-                <strong>{countFor(filter)}</strong>
-              </button>
-            ))}
-          </div>
-          <span className="reading-toolbar__spacer" />
-          <button
-            type="button"
-            className="text-action"
-            onClick={onOpenTriage}
-            title="随记分拣：把收件箱里的随记转成项目任务，原话留档"
-          >
-            随记分拣 <Icon name="arrow" />
-          </button>
-        </div>
-      </div>
-
       {clipboard && (
         <div className="reading-clipboard" role="status" aria-label="剪贴板链接">
           <span className="reading-clipboard__icon" aria-hidden="true"><Icon name="link" /></span>
@@ -743,59 +369,7 @@ export function ReadingView({ model, onOpenTriage }: ReadingViewProps) {
         </p>
       )}
 
-      {model.loading ? (
-        <p className="ai-loading" role="status">正在读取收件箱…</p>
-      ) : model.articles.length === 0 ? (
-        <div className="reading-empty">
-          <h2>收件箱还是空的</h2>
-          <p>粘贴链接存文章，直接打字记随记；文件管理器里「打开方式」选 Virgo 的内容也落在这里。</p>
-        </div>
-      ) : model.visible.length === 0 ? (
-        <div className="reading-empty">
-          <h2>这个筛选下没有内容</h2>
-          <p>换一个类型或状态看看，或者从上面的输入框添加。</p>
-        </div>
-      ) : (
-        <div className="reading-list" role="list" aria-label="收件箱条目">
-          {model.visible.map((article) =>
-            article.kind === 'note' ? (
-              <NoteCard
-                key={article.id}
-                article={article}
-                busy={model.busy.has(article.id)}
-                onEdit={(id) => void editNote(id)}
-                onRemove={(id) => void model.remove(id)}
-              />
-            ) : (
-              <ReadingCard
-                key={article.id}
-                article={article}
-                busy={model.busy.has(article.id)}
-                opening={model.opening === article.id}
-                savedDir={savedRecords[article.id] ?? null}
-                onOpen={(id) => void model.openArticle(id)}
-                onSetRead={(id, read) => void model.setRead(id, read)}
-                onRemove={(id) => {
-                  clearExportRecord(id);
-                  setSavedRecords(listExportRecords());
-                  void model.remove(id);
-                }}
-                onRetry={(id) => void model.retryParse(id)}
-                onOpenSavedDir={(record) => void openSavedDirFromCard(record)}
-                onResaveHtml={(id) => void exportArticle(id, 'html')}
-                onExportMenu={(id, position) => {
-                  if (exportBusy) return;
-                  setExportMenu({ id, ...position });
-                }}
-              />
-            ),
-          )}
-        </div>
-      )}
-      {noteEdit && (
-        <NoteDrawer id={noteEdit.id} draft={noteEdit.markdown} persist={model.noteUpdate}
-          onDelete={removeNote} onClose={()=>setNoteEdit(null)} />
-      )}
+      <InboxLibrary model={model} onExport={(id,position)=>{if(!exportBusy)setExportMenu({id,...position});}} />
       {exportMenu && (
         <ReaderContextMenu
           x={exportMenu.x}
