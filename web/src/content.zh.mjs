@@ -1,4 +1,4 @@
-// Shared R01 landing content; current release links and privacy retained.
+// Shared R01 landing content and verified release downloads.
 export default {
   "hreflang": "zh-Hans",
   "htmlLang": "zh-Hans",
@@ -15,12 +15,12 @@ export default {
     "name": "Virgo"
   },
   "downloads": {
-    "app": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/Sumery-Virgo-0.1.2-aarch64-apple-darwin.app.zip",
-    "cli": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/todo-0.1.2-aarch64-apple-darwin.tar.gz",
-    "apk": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r3/virgo-0.1.2-r3-arm64-v8a.apk",
-    "win": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/Sumery-Virgo-0.1.2-x64-setup.exe",
-    "sums": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/SHA256SUMS",
-    "androidSums": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r3/SHA256SUMS"
+    "app": "https://virgo-pages.apikv.com/dl/releases/0.1.3/Sumery-Virgo-0.1.3-aarch64-apple-darwin.app.zip",
+    "cli": "https://virgo-pages.apikv.com/dl/releases/0.1.3/todo-0.1.3-aarch64-apple-darwin.tar.gz",
+    "apk": "https://virgo-pages.apikv.com/dl/releases/0.1.3/virgo-0.1.3-arm64-v8a.apk",
+    "win": "https://virgo-pages.apikv.com/dl/releases/0.1.3/Sumery-Virgo-0.1.3-x64-setup.exe",
+    "sums": "https://virgo-pages.apikv.com/dl/releases/0.1.3/SHA256SUMS",
+    "androidSums": "https://virgo-pages.apikv.com/dl/releases/0.1.3/SHA256SUMS"
   },
   "mailto": "mailto:support@looke.cloud?subject=Sumery%20Virgo%20%E6%84%8F%E8%A7%81%E5%8F%8D%E9%A6%88",
   "privacy": {
@@ -53,11 +53,11 @@ export default {
       "查看下载版本",
       "了解新版"
     ],
-    "state": "个人目前免费 · 新版收件与随记正在验收",
+    "state": "个人目前免费 · v0.1.3 正式发行",
     "preview": [
       "收件箱",
       "随记",
-      "真实候选应用界面 · 演示数据",
+      "真实产品界面 · 合成演示数据",
       "手机为 390 CSS px 浏览器视口"
     ],
     "inbox": [
@@ -84,23 +84,23 @@ export default {
       "不必分开。",
       "在同一个随记文档里写文字、插入图片、手写或继续编辑笔迹。段落之间的想法仍保持原来的顺序。",
       "原生个人入口只有收件、随记、设置。",
-      "实际候选界面 · 合成验收笔迹"
+      "实际产品界面 · 合成验收笔迹"
     ],
     "download": [
       "下载 Virgo",
-      "当前公开发行是旧版。此页展示的精简收件与随记新版尚未正式上架；通过验收后再更新这里。",
-      "公开旧版本",
-      "下载 r2",
-      "下载 r3",
-      "旧版 CLI 独立保留",
+      "精简后的收件与随记正式版 v0.1.3。离线入箱、代理导入、原位手写和统一应用对话框已纳入本次发行。",
+      "当前正式发行",
+      "下载",
+      "下载",
+      "CLI 独立保留",
       "Apple Silicon 下载",
-      "校验文件",
+      "SHA256 校验文件",
       "安装与兼容性说明"
     ],
     "platforms": [
-      "Apple Silicon · ZIP · r2 · 未公证",
-      "arm64-v8a · APK · r3",
-      "x64 · EXE · r2"
+      "Apple Silicon · ZIP · 未公证",
+      "arm64-v8a · APK · 长期发行签名",
+      "x64 · EXE"
     ],
     "pricing": [
       "个人目前免费。",
@@ -116,7 +116,7 @@ export default {
       "隐私政策",
       "联系",
       "本地优先",
-      "候选界面预览 · 尚未正式发行"
+      "v0.1.3"
     ]
   },
   "sponsor": {
@@ -133,7 +133,7 @@ export default {
   },
   "installation": [
     "macOS 包未做 Developer ID 签名及 Apple 公证。核对官方来源和校验和后，解压并将 Sumery Virgo.app 拖到「应用程序」。若 Gatekeeper 拒绝打开，可前往「系统设置 → 隐私与安全性」手动放行，或阅读项目安装说明。",
-    "Android r3 使用长期发行签名。旧测试 APK 若签名不同，无法覆盖安装。先备份或导出重要数据，再卸载旧版、安装 r3；卸载会清除本地应用数据。后续相同发行签名的更新无需卸载。Android 已通过模拟设备分享与阅读回归，微信真机仍待复测。Windows 安装包未进行真机复验。"
+    "Android 0.1.3（versionCode 1013）使用既有长期发行证书，旧正式签名版可直接覆盖升级，无需卸载。若旧测试包签名不同，请先导出或备份资料；卸载会清除本地应用数据。Windows x64 安装包经原生 Windows runner 构建，未在实体 Windows 安装测试；Linux 尚无公开安装包。"
   ],
   "legalNote": "本页使用自托管的 Umami 统计访问量与按钮点击，不设 Cookie，不记录身份。"
 };
