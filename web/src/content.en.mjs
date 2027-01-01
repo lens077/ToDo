@@ -1,4 +1,4 @@
-// Shared R01 landing content; current release links and privacy retained.
+// Shared R01 landing content and verified release downloads.
 export default {
   "hreflang": "en",
   "htmlLang": "en",
@@ -15,12 +15,12 @@ export default {
     "name": "Virgo"
   },
   "downloads": {
-    "app": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/Sumery-Virgo-0.1.2-aarch64-apple-darwin.app.zip",
-    "cli": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/todo-0.1.2-aarch64-apple-darwin.tar.gz",
-    "apk": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r3/virgo-0.1.2-r3-arm64-v8a.apk",
-    "win": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/Sumery-Virgo-0.1.2-x64-setup.exe",
-    "sums": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r2/SHA256SUMS",
-    "androidSums": "https://virgo-pages.apikv.com/dl/releases/0.1.2-r3/SHA256SUMS"
+    "app": "https://virgo-pages.apikv.com/dl/releases/0.1.3/Sumery-Virgo-0.1.3-aarch64-apple-darwin.app.zip",
+    "cli": "https://virgo-pages.apikv.com/dl/releases/0.1.3/todo-0.1.3-aarch64-apple-darwin.tar.gz",
+    "apk": "https://virgo-pages.apikv.com/dl/releases/0.1.3/virgo-0.1.3-arm64-v8a.apk",
+    "win": "https://virgo-pages.apikv.com/dl/releases/0.1.3/Sumery-Virgo-0.1.3-x64-setup.exe",
+    "sums": "https://virgo-pages.apikv.com/dl/releases/0.1.3/SHA256SUMS",
+    "androidSums": "https://virgo-pages.apikv.com/dl/releases/0.1.3/SHA256SUMS"
   },
   "mailto": "mailto:support@looke.cloud?subject=Sumery%20Virgo%20feedback",
   "privacy": {
@@ -53,11 +53,11 @@ export default {
       "View downloads",
       "Explore the new version"
     ],
-    "state": "Currently free for personal use · New inbox and notes version in acceptance testing",
+    "state": "Currently free for personal use · v0.1.3 available",
     "preview": [
       "Inbox",
       "Notes",
-      "Actual candidate app · Sample data",
+      "Actual product UI · Sample data",
       "Phone shown at a 390 CSS px browser viewport"
     ],
     "inbox": [
@@ -84,23 +84,23 @@ export default {
       "together.",
       "Write text, insert images, handwrite and continue editing your strokes in the same note. Ideas remain in the order you wrote them.",
       "The personal app has just Inbox, Notes, and Settings.",
-      "Actual candidate app · Synthetic test handwriting"
+      "Actual product UI · Synthetic test handwriting"
     ],
     "download": [
       "Download Virgo",
-      "The currently public builds are legacy releases. The redesigned inbox and notes shown here are not yet officially released. Downloads will be updated after acceptance.",
-      "Public legacy releases",
-      "Download r2",
-      "Download r3",
-      "Legacy CLI remains available separately",
+      "The redesigned inbox and notes in v0.1.3 are now available, including offline capture, proxy imports, editable inline handwriting, and consistent in-app dialogs.",
+      "Current public release",
+      "Download",
+      "Download",
+      "CLI remains available separately",
       "Apple Silicon download",
-      "Checksums",
+      "SHA256 checksums",
       "Installation and compatibility"
     ],
     "platforms": [
-      "Apple Silicon · ZIP · r2 · Not notarized",
-      "arm64-v8a · APK · r3",
-      "x64 · EXE · r2"
+      "Apple Silicon · ZIP · Not notarized",
+      "arm64-v8a · APK · Long-term release signing",
+      "x64 · EXE"
     ],
     "pricing": [
       "Currently free for personal use.",
@@ -116,7 +116,7 @@ export default {
       "Privacy policy",
       "Contact",
       "Local-first software",
-      "Candidate preview · not yet released"
+      "v0.1.3"
     ]
   },
   "sponsor": {
@@ -133,7 +133,7 @@ export default {
   },
   "installation": [
     "The macOS bundle has no Developer ID signature or Apple notarization. Verify the official source and checksum, unzip, and drag Sumery Virgo.app into Applications. If Gatekeeper refuses to open it, use System Settings → Privacy & Security to allow it manually, or consult the project installation instructions.",
-    "Android r3 uses a long-term release signing key. If your old test APK has a different signer, it cannot be updated in place. Back up or export important data before uninstalling it, then install r3. Uninstalling clears local app data. Future updates with the same release signer do not require an uninstall. Android sharing and reading passed emulator regression; physical WeChat testing remains pending. The Windows installer has not been re-tested on physical hardware."
+    "Android 0.1.3 (versionCode 1013) uses the existing long-term release certificate, so earlier officially signed builds upgrade in place. If a test APK used another certificate, back up or export your data first: uninstalling removes local app data. Windows x64 was built on a native Windows runner, without a physical Windows installation test. No public Linux installer is available."
   ],
   "legalNote": "This site uses self-hosted Umami to count visits and button clicks. No cookies, no identity."
 };
