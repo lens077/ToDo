@@ -169,6 +169,8 @@ columns:
 - [ ] P1 多端同步协议补全：持久变更队列、版本/CAS、离线冲突保护、墓碑与正文/随记协议；双端并发和历史数据恢复先制定验收用例 <!--t:5wllj4--> #sync #design !2
       ↳ 当前 P0 仅URL集合、补齐空正文、保护本地时间及现有正文。用户已有旧错误时间不猜测恢复；后续以本机主动唤醒、持久变更队列、字段版本与冲突保留、双端对账/删除墓碑、正文/随记身份协议、解析积压自动补偿作为统一P1。 <!--n:5wllj4-->
 - [ ] P2 清理旧版阅读/随记/网络设置失效E2E：以当前R06产品入口及控件为准，保留有价值行为测试 <!--t:q7oeeh--> #test #desktop !3
+- [ ] virgo-auth 就绪探针验证并发布：数据库故障摘流，恢复后重新就绪，不重启健康进程 <!--t:cn1u4n--> #backend #deploy !1
+      ↳ 2027-01-02：现役 chart 的 readiness 和 liveness 均探 /healthz，绑定 PostgreSQL 已配置。隔离旧版合成存储故障时 readiness 仍返回 200；候选新增 /readyz（数据库 Ping，1 秒超时、503、no-store），保持 /healthz 不依赖 DB，故障后恢复返回 200。无外部依赖 Go 测试全绿；本机缺 Helm，PR 的 deploy_review 校验渲染；真实 PostgreSQL 故障和生产发布尚未执行。 <!--n:cn1u4n-->
 
 ## Doing
 - [ ] 人工验收看板任务写回 TODO.md <!--t:h4m9zc--> #desktop #manual !1 ^3000

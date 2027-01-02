@@ -168,10 +168,23 @@ func loadOrCreateTokenKey(path string) (ed25519.PrivateKey, error) {
 	return priv, nil
 }
 
+// Readiness checks the local binding store, not the external identity provider.
+func (s *server) handleReady(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
+	w.Header().Set("Cache-Control", "no-store")
+	if err := s.store.Ready(ctx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *server) install() {
 	http.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+	http.HandleFunc("/readyz", s.handleReady)
 	http.HandleFunc("/auth/login", s.handleLogin)
 	http.HandleFunc("/auth/callback", s.handleCallback)
 	http.HandleFunc("/v1/activate", s.handleActivate)

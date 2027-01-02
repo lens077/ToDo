@@ -37,7 +37,8 @@
 | POST | `/v1/refresh` | 设备证明 → 新令牌 |
 | POST | `/v1/unbind` | 解绑当前设备（24 小时冷却；换机不再必需） |
 | GET | `/v1/entitlements` | 当前账号 `{pro, deviceBound}` |
-| GET | `/healthz` | 存活探针 |
+| GET | `/healthz` | 进程存活探针，不依赖数据库 |
+| GET | `/readyz` | 绑定存储就绪探针，1 秒超时，数据库不可用返回 HTTP 503；不探测外部身份服务 |
 
 错误一律 `{error, message}`。`429` 表示解绑冷却；激活不再返回「账号已绑别的设备」——新设备会直接挤掉旧设备（last login wins）。
 

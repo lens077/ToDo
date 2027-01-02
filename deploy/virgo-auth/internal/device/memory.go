@@ -16,6 +16,8 @@ type Memory struct {
 	nowFn   func() time.Time
 }
 
+func (m *Memory) Ready(ctx context.Context) error { return ctx.Err() }
+
 func NewMemory() *Memory {
 	return &Memory{
 		bySub:   map[string]*Binding{},

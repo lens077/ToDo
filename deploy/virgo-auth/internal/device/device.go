@@ -53,6 +53,8 @@ const (
 
 // Store 是绑定与证明校验的存储抽象。
 type Store interface {
+	// Ready checks that the binding store can accept requests.
+	Ready(ctx context.Context) error
 	// Activate 把账号绑到这台设备。同账号已有其他设备时**直接替换**（新设备
 	// 挤掉旧设备），并返回新绑定；同一设备重复激活是幂等的。
 	Activate(ctx context.Context, sub, publicKey, deviceName string) (*Binding, error)
