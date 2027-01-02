@@ -103,7 +103,8 @@ spec:
               mountPath: /etc/virgo-pg
               readOnly: true
           readinessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /readyz, port: http }
+            timeoutSeconds: 2
             initialDelaySeconds: 3
             periodSeconds: 10
           livenessProbe:
