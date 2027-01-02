@@ -123,7 +123,7 @@ pub struct ReadingArticleDetail {
 /// A pulled article is committed only when the transfer did not encounter
 /// a server-wide failure. Missing individual files can still use remote URLs.
 pub enum PullOutcome {
-    Applied(ReadingArticleDetail, bool),
+    Applied(Box<ReadingArticleDetail>, bool),
     Interrupted(PullInterruption),
 }
 
@@ -1305,7 +1305,7 @@ impl ReadingStore {
     ) -> Result<ReadingArticleDetail> {
         self.save_pulled_with_outcome(detail, base, token)
             .and_then(|outcome| match outcome {
-                PullOutcome::Applied(detail, _) => Ok(detail),
+                PullOutcome::Applied(detail, _) => Ok(*detail),
                 PullOutcome::Interrupted(reason) => {
                     Err(Error::ReadingFetch(format!("同步图片传输中断：{reason:?}")))
                 }
@@ -1331,7 +1331,7 @@ impl ReadingStore {
                 || !existing.content_html.trim().is_empty()
                 || !remote_has_body
             {
-                return Ok(PullOutcome::Applied(existing, false));
+                return Ok(PullOutcome::Applied(Box::new(existing), false));
             }
             let image_dir = self.image_dir(&existing_id);
             // Isolate filenames during the network wait. A local parser can
@@ -1379,7 +1379,10 @@ impl ReadingStore {
                 remove_pull_images(&image_dir, &prefix);
             }
             let changed = outcome? != 0;
-            return Ok(PullOutcome::Applied(self.get(&existing_id)?, changed));
+            return Ok(PullOutcome::Applied(
+                Box::new(self.get(&existing_id)?),
+                changed,
+            ));
         }
 
         // Keep the server id when it is free: image references stay stable
@@ -1452,12 +1455,12 @@ impl ReadingStore {
         )?;
         drop(connection);
         if changed != 0 {
-            return Ok(PullOutcome::Applied(self.get(&id)?, true));
+            return Ok(PullOutcome::Applied(Box::new(self.get(&id)?), true));
         }
         let existing = self
             .find_by_url(&url)?
             .ok_or_else(|| Error::ReadingFetch("同步拉取记录时发生标识冲突".into()))?;
-        Ok(PullOutcome::Applied(self.get(&existing)?, false))
+        Ok(PullOutcome::Applied(Box::new(self.get(&existing)?), false))
     }
 
     /// Links the article to a registered project (by registry ID). Idempotent.
