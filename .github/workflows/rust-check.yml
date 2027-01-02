@@ -101,6 +101,14 @@ jobs:
           pnpm --filter @todo/desktop build
           pnpm --filter @todo/desktop test:identity
           pnpm --filter @todo/desktop test:links
+      # 同步入口、离线恢复、旧响应与主动退避的行为回归。使用已构建前端及隔离 IPC 夹具；
+      # 不使用真实账户/生产或在 PR 中打 Android 包。
+      - name: Desktop sync and offline interaction regression
+        if: steps.scope.outputs.desktop == 'true'
+        working-directory: apps/desktop
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm exec playwright test e2e/proxy-quick-save.spec.ts --workers=2 --retries=0
       - name: Sync web type and static build
         if: steps.scope.outputs.sync_web == 'true'
         run: pnpm --filter @sumery/sync-web build
