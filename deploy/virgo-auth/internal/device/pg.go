@@ -63,6 +63,8 @@ func NewPG(ctx context.Context, dsn string) (*PG, error) {
 	return &PG{db: db, nowFn: time.Now}, nil
 }
 
+func (p *PG) Ready(ctx context.Context) error { return p.db.PingContext(ctx) }
+
 func (p *PG) Close() error { return p.db.Close() }
 
 func (p *PG) Activate(ctx context.Context, sub, publicKey, deviceName string) (*Binding, error) {

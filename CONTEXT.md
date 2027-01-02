@@ -42,6 +42,8 @@ _Avoid_: Daily task list, separate inbox
 
 ## Progress
 
+- 2027-01-02（授权服务就绪探针候选）：现役 virgo-auth readiness 与 liveness 共用恒 200 的 /healthz，改为独立 /readyz 检查必需绑定存储；数据库失效 503、恢复 200，进程存活仍 200。合成失败旧版反例、候选 Go 测试通过；真实故障/生产发布待验。任务 cn1u4n，未部署。
+
 - 2027-01-01（随记 R07.1 设计还原补正，候选）：以用户确认的 R07「编辑功能与方案」交互稿为准，替换实际旧窄单列配置为方案/分类功能库/启用顺序、实时预览与显式保存机制；维持原 BlockSuite 操作与本机方案存储；不接入未经验证的候选功能。当前任务 a2cmrf 仍待用户实际验收。实证见 docs/verification-log.md，未安装或发布。
 
 - 2026-12-31（随记 R06.6/R07.1 应用候选、未发版）：独立入口、BlockSuite 富文档、本机手写/图片混排、折叠快捷索引及四套编辑工具方案已落地并用合成内容验证。保留单一 ReadingStore与无损 CAS。真实平板验收、跨端媒体同步和后续高级工具未完成。证据见 docs/verification-log.md；M1 a2cmrf 待正式验收。
