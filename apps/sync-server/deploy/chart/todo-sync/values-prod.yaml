@@ -7,7 +7,7 @@
 api:
   image:
     # 2026-11-28 决策⑩：账号令牌验签 + 按 sub 分库（共享 token 退役）。
-    tag: "a75aec3@sha256:8b1c6c13c6ab7eeb9f9b5c29fff5efaebe25597a7a064e3f16367784de026482"
+    tag: "4eabdeb97372@sha256:ef656daaa1e37e21b3f4411c4834df45f3e2d9ed9c19a263baf940c3b00a5ad5"
 
 route:
   hostnames:
