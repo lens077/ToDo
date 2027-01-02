@@ -55,6 +55,7 @@ export function useReading() {
   const [open, setOpen] = React.useState<ReadingArticleDetail | null>(null);
   const [opening, setOpening] = React.useState<string | null>(null);
   const readSequence = React.useRef(0);
+  const activeListRequest = React.useRef<number | null>(null);
   // A reader opening owns its requests before its first detail is rendered.
   // A later opening (even of the same ID) or close invalidates every older GET.
   const readerTarget = React.useRef<{ id: string; request: number } | null>(null);
@@ -82,6 +83,7 @@ export function useReading() {
 
   const refresh = React.useCallback(async () => {
     const request = ++readSequence.current;
+    activeListRequest.current = request;
     try {
       const list = await reading.list();
       if (request !== readSequence.current) return;
@@ -91,9 +93,21 @@ export function useReading() {
       if (request !== readSequence.current) return;
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
+      if (activeListRequest.current === request) activeListRequest.current = null;
       if (request === readSequence.current) setLoading(false);
     }
   }, []);
+
+  // A list IPC can have read a snapshot before a local write committed, yet
+  // finish after that write. Do not let that older snapshot replace the UI.
+  // If a read overlaps, re-read the authoritative local store after the write
+  // so remote additions already committed locally are not lost from the view.
+  const commitListMutation = React.useCallback((update: React.SetStateAction<ReadingArticle[]>) => {
+    const overlappingRead = activeListRequest.current !== null;
+    ++readSequence.current;
+    setArticles(update);
+    if (overlappingRead) void refresh();
+  }, [refresh]);
 
   React.useEffect(() => {
     void refresh();
@@ -188,15 +202,17 @@ export function useReading() {
   // SSE 自动对账拉到新条目时也要刷新：它可能发生在别的视图里，
   // 那时阅读视图并未挂载，不能只依赖 SyncControl 的监听。
   React.useEffect(() => {
+    let disposed = false;
     let stop: (() => void) | undefined;
     void onSyncEvents({
       onSynced: (report) => {
-        if (report.pulled > 0) void refresh();
+        if (!disposed && report.pulled > 0) void refresh();
       },
     }).then((unlisten) => {
-      stop = unlisten;
-    });
-    return () => stop?.();
+      if (disposed) unlisten();
+      else stop = unlisten;
+    }).catch(() => {});
+    return () => { disposed = true; stop?.(); };
   }, [refresh]);
 
   const mark = React.useCallback((id: string, on: boolean) => {
@@ -209,9 +225,9 @@ export function useReading() {
   }, []);
 
   const replaceSummary = React.useCallback((summary: ReadingArticle) => {
-    setArticles((current) => current.map((article) => (article.id === summary.id ? summary : article)));
+    commitListMutation((current) => current.map((article) => (article.id === summary.id ? summary : article)));
     setOpen((current) => (current && current.id === summary.id ? { ...current, ...summary } : current));
-  }, []);
+  }, [commitListMutation]);
 
   const importBrowserPage = React.useCallback(async (url: string, html: string): Promise<boolean> => {
     setAdding(true);
@@ -219,7 +235,7 @@ export function useReading() {
     setAddNotice(null);
     try {
       const detail = await reading.importBrowserPage(url, html);
-      setArticles((current) => {
+      commitListMutation((current) => {
         const { content_html: _h, markdown: _m, image_dir: _d, annotations: _a, ...summary } = detail;
         return [summary, ...current.filter((article) => article.id !== summary.id)];
       });
@@ -230,7 +246,7 @@ export function useReading() {
     } finally {
       setAdding(false);
     }
-  }, []);
+  }, [commitListMutation]);
 
   const addBatch = React.useCallback(async (urls: string[], route: ReadingNetworkRoute = 'auto'): Promise<BatchError[]> => {
     if (urls.length === 0) return [];
@@ -245,7 +261,7 @@ export function useReading() {
         failures.push({ url, message: caught instanceof Error ? caught.message : String(caught) });
       }
     }
-    setArticles((current) => {
+    commitListMutation((current) => {
       const fresh = new Set(added.map((article) => article.id));
       // 后加入的 added_at 更大，排在前面。
       return [...new Map(added.map(article => [article.id, article])).values()].reverse().concat(current.filter(article => !fresh.has(article.id)));
@@ -260,7 +276,7 @@ export function useReading() {
       current: null,
     });
     return failures;
-  }, []);
+  }, [commitListMutation]);
 
   /** 秒回：先把链接放进列表，正文由 Rust 后台抓取，解析状态随事件更新。 */
   const add = React.useCallback(async (raw: string, route: ReadingNetworkRoute = 'auto'): Promise<boolean> => {
@@ -274,7 +290,7 @@ export function useReading() {
     setAddNotice(null);
     try {
       const article = await reading.quickAdd(url, route);
-      setArticles((current) => [article, ...current.filter((item) => item.id !== article.id)]);
+      commitListMutation((current) => [article, ...current.filter((item) => item.id !== article.id)]);
       return true;
     } catch (caught) {
       setAddError(caught instanceof Error ? caught.message : String(caught));
@@ -282,7 +298,7 @@ export function useReading() {
     } finally {
       setAdding(false);
     }
-  }, []);
+  }, [commitListMutation]);
 
   /** 存入随记（统一收件箱 A′）：识别为非链接的文本走这里，Markdown 直存。 */
   const noteAppend = React.useCallback(async (markdown: string): Promise<boolean> => {
@@ -295,7 +311,7 @@ export function useReading() {
     setAddNotice(null);
     try {
       const detail = await reading.noteAppend(markdown);
-      setArticles((current) => {
+      commitListMutation((current) => {
         const { content_html: _h, markdown: _m, image_dir: _d, annotations: _a, ...summary } = detail;
         return [summary, ...current.filter((article) => article.id !== summary.id)];
       });
@@ -306,7 +322,7 @@ export function useReading() {
     } finally {
       setAdding(false);
     }
-  }, []);
+  }, [commitListMutation]);
 
   /** 编辑随记：整篇重渲染并刷新 updated_at。 */
   const noteUpdate = React.useCallback(async (id: string, markdown: string, expected?: string,revision?:import('../lib/noteDraft').RichRevision): Promise<boolean> => {
@@ -315,7 +331,7 @@ export function useReading() {
       const detail = await reading.noteUpdate(id, markdown, expected,revision);
       if (detail.markdown !== markdown) throw new Error('保存返回的内容与当前文字不一致，请重新打开核实。');
       const { content_html: _h, markdown: _m, image_dir: _d, annotations: _a, ...summary } = detail;
-      setArticles((current) => current.map((article) => (article.id === summary.id ? summary : article)));
+      commitListMutation((current) => current.map((article) => (article.id === summary.id ? summary : article)));
       return true;
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -323,7 +339,7 @@ export function useReading() {
     } finally {
       mark(id, false);
     }
-  }, [mark]);
+  }, [mark, commitListMutation]);
 
   /** 打开本地文件导入：html/md → 文章，txt → 随记；去重回跳已有条目。 */
   const importFile = React.useCallback(async (path: string): Promise<boolean> => {
@@ -332,7 +348,7 @@ export function useReading() {
     setAddNotice(null);
     try {
       const detail = await reading.importFile(path);
-      setArticles((current) => {
+      commitListMutation((current) => {
         const { content_html: _h, markdown: _m, image_dir: _d, annotations: _a, ...summary } = detail;
         return [summary, ...current.filter((article) => article.id !== summary.id)];
       });
@@ -343,7 +359,7 @@ export function useReading() {
     } finally {
       setAdding(false);
     }
-  }, []);
+  }, [commitListMutation]);
 
   /** 随记编辑抽屉取正文：不进阅读页（随记没有阅读页）。 */
   const getDetail = React.useCallback(async (id: string): Promise<ReadingArticleDetail> => {
@@ -412,7 +428,7 @@ export function useReading() {
       mark(id, true);
       try {
         await reading.remove(id);
-        setArticles((current) => current.filter((article) => article.id !== id));
+        commitListMutation((current) => current.filter((article) => article.id !== id));
         if (readerTarget.current?.id === id) {
           readerTarget.current = null;
           setOpening(null);
@@ -426,7 +442,7 @@ export function useReading() {
         mark(id, false);
       }
     },
-    [mark],
+    [mark, commitListMutation],
   );
 
   const upsertAnnotation = React.useCallback(

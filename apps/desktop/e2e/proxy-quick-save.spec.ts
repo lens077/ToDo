@@ -1,15 +1,30 @@
 import {test,expect,type Page} from '@playwright/test';
-async function boot(page:Page, clipboard:string, proxyUrl='http://127.0.0.1:7890') {
- await page.addInitScript(({clipboard,proxyUrl})=>{
+async function boot(page:Page, clipboard:string, proxyUrl='http://127.0.0.1:7890', holdEmptyLists=false) {
+ await page.addInitScript(({clipboard,proxyUrl,holdEmptyLists})=>{
   const calls: {url:string;route:string}[]=[];const records = new Map(); let seq=0;
-  Object.assign(window,{quickCalls:calls,nativeOnline:false,networkCommands:[],__TAURI_INTERNALS__:{
+  const staleLists: (()=>void)[]=[];
+  let releaseSync:((report:unknown)=>void)|null=null;
+  let syncCalls=0,cancelCalls=0;
+  Object.assign(window,{quickCalls:calls,nativeOnline:false,networkCommands:[],
+   heldLists:()=>staleLists.length,
+   releaseLists:()=>staleLists.splice(0).forEach(release=>release()),
+   syncCounts:()=>({syncCalls,cancelCalls}),
+   completeSync:(report:unknown)=>releaseSync?.(report),
+   __TAURI_INTERNALS__:{
     metadata:{currentWindow:{label:'main'},currentWebview:{windowLabel:'main',label:'main'}},transformCallback:()=>++seq,unregisterCallback:()=>{},
     async invoke(command:string,args:any={}) {
       switch(command){
       case 'desktop_status':return {startup_ms:1,shortcut_status:{status:'registered'}};
       case 'reading_clipboard_text':return clipboard;
       case 'reading_network_settings':return {timeout_secs:10,proxy_on_timeout:false,proxy_url:proxyUrl};
-      case 'reading_list':return [...records.values()];
+      case 'reading_list':{
+        const snapshot=[...records.values()];
+        if(holdEmptyLists && snapshot.length===0) await new Promise<void>(res=>staleLists.push(res));
+        return snapshot;
+      }
+      case 'auth_sync_credentials':return {base:'https://sync.example.test',token:'synthetic'};
+      case 'reading_sync_now':syncCalls++;return new Promise(res=>{releaseSync=res});
+      case 'reading_sync_cancel':cancelCalls++;releaseSync?.({pulled:0,pushed:0,skipped:false,cancelled:true,errors:[]});return true;
       case 'reading_quick_add': {
         calls.push({url:args.url,route:args.route});
         let item=records.get(args.url);
@@ -25,7 +40,7 @@ async function boot(page:Page, clipboard:string, proxyUrl='http://127.0.0.1:7890
       }
     },
   }});
- },{clipboard,proxyUrl});
+ },{clipboard,proxyUrl,holdEmptyLists});
  await page.goto('/');
  await expect(page.getByRole('button',{name:'代理保存',exact:true})).toBeVisible();
 }
@@ -100,15 +115,67 @@ test('Android native network signal overrides WebView online and resumes queued 
  const ctx=await browser.newContext({userAgent:'Mozilla/5.0 (Linux; Android 17) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36',viewport:{width:390,height:844}});
  try{
  const page=await ctx.newPage(); await boot(page,'');
- await expect(page.locator('.r6-net')).toContainText('离线');
+ await expect(page.locator('.r6-net')).toHaveCount(0);
  expect(await page.evaluate(()=>navigator.onLine)).toBe(true);
  const input=page.getByRole('textbox',{name:'文章链接'});
  await input.fill('https://example.test/offline'); await page.getByRole('button',{name:'代理保存'}).click();
  await expect(page.getByTestId('reading-card').filter({hasText:'https://example.test/offline'})).toHaveAttribute('data-parse-status','pending');
  await expect.poll(()=>page.evaluate(()=>(window as any).networkCommands)).toEqual([false]);
  await page.evaluate(()=>{(window as any).nativeOnline=true});
- await expect(page.locator('.r6-net')).toContainText('已联网');
+ await expect(page.locator('.r6-net')).toHaveCount(0);
  await expect.poll(()=>page.evaluate(()=>(window as any).networkCommands)).toEqual([false,true,'resume']);
  expect(await requests(page)).toEqual([{url:'https://example.test/offline',route:'proxy'}]);
  }finally{await ctx.close();}
+});
+
+
+test('an older list IPC cannot hide a newly saved local entry',async({page})=>{
+ await boot(page,'','http://127.0.0.1:7890',true);
+ await expect.poll(()=>page.evaluate(()=>(window as any).heldLists())).toBeGreaterThan(0);
+ await page.getByRole('textbox',{name:'文章链接'}).fill('https://example.test/local-new');
+ await page.getByRole('button',{name:'保存链接',exact:true}).click();
+ const newest=page.getByTestId('reading-card').filter({hasText:'https://example.test/local-new'});
+ await expect(newest).toBeVisible();
+ await page.evaluate(()=>(window as any).releaseLists());
+ await expect.poll(()=>page.evaluate(()=>(window as any).heldLists())).toBe(0);
+ await expect(newest).toBeVisible();
+ await expect(page.getByTestId('reading-card').first()).toContainText('https://example.test/local-new');
+});
+
+for(const width of [320,1440]) test('sync direct action and honest states '+width,async({page},info)=>{
+ await page.setViewportSize({width,height:900}); await boot(page,'');
+ const control=page.locator('.reading-sync');
+ const button=control.locator('button.inbox-sync');
+ await expect(button).toHaveText('同步');
+ await expect(page.getByText('已联网',{exact:true})).toHaveCount(0);
+ await expect(page.getByText('立即对账',{exact:true})).toHaveCount(0);
+ await button.click();
+ await expect(button).toHaveText('同步中…');
+ await expect(button).toBeDisabled();
+ await expect.poll(()=>page.evaluate(()=>(window as any).syncCounts())).toEqual({syncCalls:1,cancelCalls:0});
+ await control.screenshot({path:info.outputPath('sync-busy-'+width+'.png')});
+ await page.evaluate(()=>(window as any).completeSync({pulled:0,pushed:1,skipped:false,cancelled:false,errors:[]}));
+ await expect(button).toHaveText('已同步');
+ await button.click();
+ await page.evaluate(()=>(window as any).completeSync({pulled:0,pushed:0,skipped:false,cancelled:false,errors:['synthetic failure']}));
+ await expect(button).toHaveText('重试同步');
+ await button.click();
+ await control.getByRole('button',{name:'取消同步'}).click();
+ await expect(button).toHaveText('同步');
+ await expect.poll(()=>page.evaluate(()=>(window as any).syncCounts())).toEqual({syncCalls:3,cancelCalls:1});
+ await expect(page.locator('.reading-sync__panel')).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+});
+
+test('server backoff blocks repeated manual requests, then enables retry',async({page})=>{
+ await boot(page,'');
+ const button=page.locator('button.inbox-sync');
+ await button.click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).syncCounts())).toEqual({syncCalls:1,cancelCalls:0});
+ await page.evaluate(()=>(window as any).completeSync({pulled:0,pushed:0,skipped:false,cancelled:false,errors:['limited'],retry_after_secs:1}));
+ await expect(button).toHaveText('稍后重试');
+ await expect(button).toBeDisabled();
+ await expect(button).toHaveText('重试同步',{timeout:3000});
+ await expect(button).toBeEnabled();
+ expect(await page.evaluate(()=>(window as any).syncCounts())).toEqual({syncCalls:1,cancelCalls:0});
 });

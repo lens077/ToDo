@@ -4,12 +4,11 @@
 //! 静态 token 已退役。数据按账号（sub）分库：每个 sub 一个独立 `ReadingStore`
 //! 目录，SSE 变更广播也按 sub 过滤——多账号各同步各的，互不可见。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::{
-    extract::{Extension, Path as AxumPath, State},
+    extract::{Extension, Path as AxumPath, Request, State},
     http::{header, HeaderMap, StatusCode},
     response::{
         sse::{KeepAlive, Sse},
@@ -27,6 +26,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
 use tower_http::services::{ServeDir, ServeFile};
 
+mod rate_limit;
 pub mod token;
 pub use token::{Claims, TokenError, TokenVerifier};
 
@@ -38,7 +38,7 @@ pub struct AuthSub(pub String);
 /// broadcaster that SSE subscribers listen on.
 pub struct SyncState {
     root: PathBuf,
-    stores: Mutex<HashMap<String, Arc<ReadingStore>>>,
+    limits: rate_limit::SyncLimits,
     events: tokio::sync::broadcast::Sender<String>,
 }
 
@@ -46,7 +46,7 @@ impl SyncState {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            stores: Mutex::new(HashMap::new()),
+            limits: rate_limit::SyncLimits::default(),
             events: tokio::sync::broadcast::channel(64).0,
         }
     }
@@ -58,18 +58,12 @@ impl SyncState {
         URL_SAFE_NO_PAD.encode(sub.as_bytes())
     }
 
-    /// 该账号的阅读库（惰性创建；`ReadingStore` 只在调用时开 SQLite 连接，
-    /// Arc 缓存避免重复建目录）。
+    /// The store is a lightweight directory/config handle. Do not retain an
+    /// unbounded map of every account seen by this process.
     pub fn store(&self, sub: &str) -> Arc<ReadingStore> {
-        let dir = Self::sub_dir(sub);
-        let mut stores = self
-            .stores
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        stores
-            .entry(dir.clone())
-            .or_insert_with(|| Arc::new(ReadingStore::new(self.root.join("library").join(dir))))
-            .clone()
+        Arc::new(ReadingStore::new(
+            self.root.join("library").join(Self::sub_dir(sub)),
+        ))
     }
 
     fn broadcast(&self, sub: &str) {
@@ -86,6 +80,7 @@ pub fn build_router(
     // The API is token-gated; the static web client is not (it ships no
     // data — but its pasted-token flow predates account auth and no longer
     // works against this server; see TODO c2tfxz T3 for its migration).
+    let auth_state = state.clone();
     let api = Router::new()
         .route("/healthz", get(healthz))
         .route("/articles", get(list_articles))
@@ -101,7 +96,7 @@ pub fn build_router(
         .route("/images/{*path}", get(serve_image))
         .layer(axum::middleware::from_fn(
             move |headers: HeaderMap, req: axum::extract::Request, next: axum::middleware::Next| {
-                authorize(headers, req, next, verifier.clone())
+                authorize(headers, req, next, verifier.clone(), auth_state.clone())
             },
         ))
         .with_state(state);
@@ -122,9 +117,13 @@ async fn authorize(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
     verifier: Arc<TokenVerifier>,
+    state: Arc<SyncState>,
 ) -> Response {
     if req.uri().path() == "/healthz" {
         return next.run(req).await;
+    }
+    if let Err(limit) = state.limits.try_ingress() {
+        return limit.into_response();
     }
     let bearer = headers
         .get(header::AUTHORIZATION)
@@ -136,9 +135,17 @@ async fn authorize(
     };
     match verifier.verify(bearer) {
         Ok(claims) => {
+            let permit =
+                match state
+                    .limits
+                    .try_request(claims.sub(), req.method(), req.uri().path())
+                {
+                    Ok(permit) => permit,
+                    Err(limit) => return limit.into_response(),
+                };
             req.extensions_mut()
                 .insert(AuthSub(claims.sub().to_string()));
-            next.run(req).await
+            permit.run(next.run(req)).await
         }
         Err(error) => unauthorized(&error.to_string()),
     }
@@ -155,6 +162,7 @@ enum ApiError {
     Core(todo_core::Error),
     BadRequest(String),
     Join(String),
+    Limited(rate_limit::Limited),
 }
 
 impl ApiError {
@@ -183,6 +191,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
             }
             Self::Join(message) => (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+            Self::Limited(limit) => limit.into_response(),
         }
     }
 }
@@ -193,7 +202,7 @@ where
     F: FnOnce() -> todo_core::Result<T> + Send + 'static,
     T: Send + 'static,
 {
-    let joined = tokio::task::spawn_blocking(f)
+    let joined = rate_limit::spawn_blocking(f)
         .await
         .map_err(|error| ApiError::Join(error.to_string()))?;
     Ok(joined?)
@@ -209,7 +218,10 @@ async fn list_articles(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let store = state.store(&sub.0);
     let articles = blocking(move || store.list()).await?;
-    Ok(Json(json!({ "articles": articles })))
+    Ok(Json(json!({
+        "articles": articles,
+        "syncCapabilities": { "createOnlyLinks": true, "addedAtOnCreate": true }
+    })))
 }
 
 async fn get_article(
@@ -227,7 +239,7 @@ struct SaveLinkInput {
     #[serde(default)]
     context: Option<ContextInput>,
     /// 来源设备的保存时间（毫秒）。同步上行带上它，stub 不再被重置成
-    /// 「同步时刻」；已存在的条目只在能变早时更新（min 语义，收敛）。
+    /// 「同步时刻」；已存在的条目不会自动改时间。
     #[serde(rename = "addedAt", default)]
     added_at: Option<i64>,
 }
@@ -278,38 +290,55 @@ async fn save_link(
         .added_at
         .filter(|value| *value > 0)
         .map(|value| value.min(now + 60_000));
-    let mut detail = {
-        let store = store.clone();
-        blocking(move || store.add_failed_with(&url, added_at)).await?
-    };
-    // 已存在的条目只把保存时间往早修（min 语义）：修复历史同步把 added_at
-    // 重置成同步时刻的行，收敛后推送过滤不再命中。
-    if let Some(added_at) = added_at {
-        if detail.article.added_at > added_at {
-            let store = store.clone();
-            let id = detail.article.id.clone();
-            let article = blocking(move || store.heal_added_at(&id, added_at)).await?;
-            detail.article = article;
+    let context = input.context.map(ReadingContextInput::from);
+    let (detail, created) = blocking(move || store.add_sync_stub(&url, added_at, context)).await?;
+    if !created {
+        // Existing links are an idempotent acknowledgement. In particular
+        // an old client may still post on timestamp mismatch; don't replay
+        // parsing or overwrite the account's authored context.
+        return Ok((StatusCode::OK, Json(detail)));
+    }
+    let id = detail.article.id.clone();
+    let detail;
+    match state.limits.try_refetch(&sub.0, &id) {
+        Ok(ticket) => {
+            let store = state.store(&sub.0);
+            let pending_id = id.clone();
+            detail = blocking(move || {
+                store.mark_pending(&pending_id)?;
+                store.get(&pending_id)
+            })
+            .await?;
+            state.broadcast(&sub.0);
+            let background = state.clone();
+            let sub = sub.0.clone();
+            let store = state.store(&sub);
+            tokio::spawn(async move {
+                if matches!(
+                    ticket
+                        .run(move || {
+                            match store.refetch(&id) {
+                                Ok(_) => Ok(()),
+                                Err(error) => store.mark_failed(&id, &error.to_string()),
+                            }
+                        })
+                        .await,
+                    Ok(Ok(()))
+                ) {
+                    background.broadcast(&sub);
+                }
+            });
+        }
+        Err(_) => {
+            let store = state.store(&sub.0);
+            detail = blocking(move || {
+                store.mark_failed(&id, "服务器解析队列已满，可稍后手动重试")?;
+                store.get(&id)
+            })
+            .await?;
+            state.broadcast(&sub.0);
         }
     }
-    if let Some(context) = input.context {
-        let store = store.clone();
-        let id = detail.article.id.clone();
-        detail = blocking(move || store.update_context(&id, &context.into())).await?;
-    }
-    state.broadcast(&sub.0);
-    // Background parse: the stub already answered the client; refetch fills
-    // in title/content asynchronously and pings subscribers when it settles
-    // (success or failure both change state — a failed parse keeps the URL
-    // openable, per the 收藏优先 rule).
-    let background = state.clone();
-    let sub = sub.0.clone();
-    let store = state.store(&sub);
-    let id = detail.article.id.clone();
-    tokio::spawn(async move {
-        let _ = tokio::task::spawn_blocking(move || store.refetch(&id)).await;
-        background.broadcast(&sub);
-    });
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
@@ -321,7 +350,14 @@ async fn refetch_article(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<ReadingArticleDetail>, ApiError> {
     let store = state.store(&sub.0);
-    let detail = blocking(move || store.refetch(&id)).await?;
+    let ticket = state
+        .limits
+        .try_refetch_now(&sub.0, &id)
+        .map_err(ApiError::Limited)?;
+    let detail = ticket
+        .run(move || store.refetch(&id))
+        .await
+        .map_err(|error| ApiError::Join(error.to_string()))??;
     state.broadcast(&sub.0);
     Ok(Json(detail))
 }
@@ -410,15 +446,22 @@ async fn serve_image(
     State(state): State<Arc<SyncState>>,
     Extension(sub): Extension<AuthSub>,
     AxumPath(path): AxumPath<String>,
+    request: Request,
 ) -> Response {
     let Some(relative) = safe_image_path(&path) else {
         return (StatusCode::BAD_REQUEST, "非法图片路径\n").into_response();
     };
     let full = state.store(&sub.0).root().join("images").join(&relative);
-    match tokio::fs::read(&full).await {
-        Ok(bytes) => {
-            let mime = mime_for(&relative);
-            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    match ServeFile::new(full).try_call(request).await {
+        Ok(response) => {
+            let mut response = response.into_response();
+            if response.status().is_success() {
+                response.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    header::HeaderValue::from_static(mime_for(&relative)),
+                );
+            }
+            response
         }
         Err(_) => (StatusCode::NOT_FOUND, "图片不存在\n").into_response(),
     }
@@ -702,6 +745,130 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn duplicate_post_is_noop_including_context_date_and_sse() {
+        let state = test_state();
+        let store = state.store("user-1");
+        let (saved, _) = store
+            .add_sync_stub(
+                "https://example.com/idem",
+                Some(2000),
+                Some(ReadingContextInput {
+                    personal_notes: "server current".into(),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let mut receiver = state.events.subscribe();
+        let (verifier, signing) = test_verifier();
+        let token = test_token(&signing, "user-1");
+        let app = build_router(state, verifier, None);
+        for timestamp in [1000, 3000] {
+            let (status, detail) = send(app.clone(), "POST", "/links", Some(&token),
+                Some(json!({"url":saved.article.url,"addedAt":timestamp,"context":{"personal_notes":"stale device"}}))).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(detail["id"], saved.article.id);
+            assert_eq!(detail["added_at"], 2000);
+            assert_eq!(detail["context"]["personal_notes"], "server current");
+        }
+        assert!(
+            receiver.try_recv().is_err(),
+            "duplicate POST must not queue parse or broadcast"
+        );
+        let (_, manifest) = send(app, "GET", "/articles", Some(&token), None).await;
+        assert_eq!(manifest["syncCapabilities"]["createOnlyLinks"], true);
+        assert_eq!(manifest["articles"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn full_parse_queue_keeps_saved_failed_stub_and_duplicate_is_noop() {
+        let state = test_state();
+        let mut tickets = Vec::new();
+        for n in 0..200 {
+            match state.limits.try_refetch("user-1", &format!("queued-{n}")) {
+                Ok(ticket) => tickets.push(ticket),
+                Err(_) => break,
+            }
+        }
+        assert!(!tickets.is_empty() && tickets.len() < 200);
+        let mut receiver = state.events.subscribe();
+        let (verifier, signing) = test_verifier();
+        let token = test_token(&signing, "user-1");
+        let app = build_router(state, verifier, None);
+        let (status, saved) = send(
+            app.clone(),
+            "POST",
+            "/links",
+            Some(&token),
+            Some(json!({"url":"https://example.com/full-queue","addedAt":2345})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(saved["parse_status"], "failed");
+        assert!(saved["parse_error"].as_str().unwrap().contains("队列已满"));
+        assert_eq!(saved["added_at"], 2345);
+        assert!(receiver.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err());
+        let (status, saved_again) = send(
+            app.clone(),
+            "POST",
+            "/links",
+            Some(&token),
+            Some(json!({"url":"https://example.com/full-queue","addedAt":1234})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(saved_again["id"], saved["id"]);
+        assert_eq!(saved_again["added_at"], 2345);
+        assert!(receiver.try_recv().is_err());
+        let (_, manifest) = send(app, "GET", "/articles", Some(&token), None).await;
+        assert_eq!(manifest["articles"].as_array().unwrap().len(), 1);
+        drop(tickets);
+    }
+
+    #[tokio::test]
+    async fn manifest_limit_is_shared_by_account_and_has_retry_after() {
+        let state = test_state();
+        let (verifier, signing) = test_verifier();
+        let app = build_router(state, verifier, None);
+        let alice = test_token(&signing, "alice");
+        let bob = test_token(&signing, "bob");
+        let mut limited = false;
+        for _ in 0..12 {
+            let request = axum::http::Request::builder()
+                .uri("/articles")
+                .header(header::AUTHORIZATION, format!("Bearer {alice}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            if response.status() == StatusCode::TOO_MANY_REQUESTS {
+                let wait = response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                assert!(wait > 0);
+                limited = true;
+                break;
+            }
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        assert!(limited);
+        assert_eq!(
+            send(app.clone(), "GET", "/articles", Some(&bob), None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(app, "GET", "/healthz", None, None).await.0,
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]

@@ -21,6 +21,9 @@ export interface SyncReport {
   /** 本轮在完成前被取消。 */
   cancelled: boolean;
   errors: string[];
+  /** Server-requested backoff, in seconds; absent in older clients/servers. */
+  retry_after_secs?: number | null;
+  auth_rejected?: boolean;
 }
 
 export interface SyncProgress {
@@ -80,44 +83,4 @@ export async function onSyncEvents(handlers: SyncEventHandlers): Promise<Unliste
     handlers.onError ? listen<string>('reading://sync-error', (event) => handlers.onError?.(event.payload)) : null,
   ]);
   return () => unlisten.forEach((stop) => stop?.());
-}
-
-/** 把一份报告压成界面上的单行摘要。同步不再本地解析，所以只有上下行两栏。 */
-export function formatSyncReport(report: SyncReport): string {
-  if (report.skipped) return '同步已在进行中';
-  const parts = [`下行 ${report.pulled}`, `上行 ${report.pushed}`];
-  if (report.cancelled) parts.push('已取消');
-  if (report.errors.length > 0) parts.push(report.errors[0]);
-  return parts.join(' · ');
-}
-
-function shorten(label: string, max = 22): string {
-  return label.length > max ? `${label.slice(0, max)}…` : label;
-}
-
-/** 同步过程中的单行进度。 */
-export function formatSyncProgress(progress: SyncProgress): string {
-  switch (progress.stage) {
-    case 'reconcile':
-      return '正在读取服务器清单…';
-    case 'push':
-      return `正在上传 ${progress.done + 1}/${progress.total}：${shorten(progress.label)}`;
-    case 'pull':
-      return `正在取 ${progress.done + 1}/${progress.total}：${shorten(progress.label)}`;
-    default:
-      return '对账完成';
-  }
-}
-
-export function linkLabel(status: LinkStatus): string {
-  switch (status.state) {
-    case 'online':
-      return '自动同步已连接';
-    case 'connecting':
-      return '正在连接…';
-    case 'offline':
-      return status.retry_in > 0 ? `离线，${status.retry_in}s 后重试` : '离线';
-    default:
-      return '自动同步未启用';
-  }
 }

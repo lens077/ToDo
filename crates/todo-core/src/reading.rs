@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -118,6 +118,20 @@ pub struct ReadingArticleDetail {
     /// re-fetching an article can never touch them.
     #[serde(default = "ReadingContext::empty")]
     pub context: ReadingContext,
+}
+
+/// A pulled article is committed only when the transfer did not encounter
+/// a server-wide failure. Missing individual files can still use remote URLs.
+pub enum PullOutcome {
+    Applied(Box<ReadingArticleDetail>, bool),
+    Interrupted(PullInterruption),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PullInterruption {
+    RateLimited(u64),
+    AuthRejected,
+    Disconnected,
 }
 
 /// Why an article was saved and what to do with it later. Stored on the
@@ -890,23 +904,56 @@ impl ReadingStore {
         url: &str,
         added_at: Option<i64>,
     ) -> Result<ReadingArticleDetail> {
-        let url = normalize_url(url)?;
-        if let Some(existing) = self.find_by_url(&url)? {
-            return self.get(&existing);
-        }
-        let id = new_id();
-        let connection = self.connect()?;
-        connection.execute(
-            "INSERT INTO articles (id, url, title, content_html, added_at, parse_status)
-             VALUES (?1, ?2, ?3, '', ?4, 'failed')",
-            params![id, url, host_of(&url), added_at.unwrap_or_else(now_ms)],
-        )?;
-        drop(connection);
-        self.get(&id)
+        self.add_sync_stub(url, added_at, None)
+            .map(|(detail, _)| detail)
     }
 
-    /// 同步修复：把条目的保存时间收敛到较早值（只在能变早时更新）。
-    /// 历史同步曾把 added_at 重置成同步时刻，这里由上行兜底修回。
+    /// Create-only sync entry. The URL uniqueness constraint decides the
+    /// winner atomically; neither a duplicate POST nor a stale device may
+    /// replace another device's saved time, context, or already parsed body.
+    pub fn add_sync_stub(
+        &self,
+        url: &str,
+        added_at: Option<i64>,
+        context: Option<ReadingContextInput>,
+    ) -> Result<(ReadingArticleDetail, bool)> {
+        let url = normalize_url(url)?;
+        let id = new_id();
+        let context = context.unwrap_or_default();
+        let connection = self.connect()?;
+        let changed = connection.execute(
+            "INSERT OR IGNORE INTO articles (id, url, title, content_html, added_at, parse_status,
+                 saved_reason, focus_questions, revisit_condition, personal_notes, revisit_type)
+             VALUES (?1, ?2, ?3, '', ?4, 'failed', ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                url,
+                host_of(&url),
+                added_at.unwrap_or_else(now_ms),
+                context.saved_reason.trim(),
+                context.focus_questions.trim(),
+                context.revisit_condition.trim(),
+                context.personal_notes.trim(),
+                if context.revisit_type.trim().is_empty() {
+                    "NONE"
+                } else {
+                    context.revisit_type.trim()
+                },
+            ],
+        )?;
+        drop(connection);
+        if changed > 0 {
+            return Ok((self.get(&id)?, true));
+        }
+        let existing = self
+            .find_by_url(&url)?
+            .ok_or_else(|| Error::ReadingFetch("同步创建记录时发生标识冲突".into()))?;
+        Ok((self.get(&existing)?, false))
+    }
+
+    /// Explicit historical timestamp repair only; ordinary sync must not call
+    /// this because a new local save and a legacy dirty timestamp cannot be
+    /// distinguished by comparing two timestamps.
     pub fn heal_added_at(&self, id: &str, added_at: i64) -> Result<ReadingArticle> {
         let connection = self.connect()?;
         connection.execute(
@@ -1256,57 +1303,86 @@ impl ReadingStore {
         base: &str,
         token: Option<&str>,
     ) -> Result<ReadingArticleDetail> {
+        self.save_pulled_with_outcome(detail, base, token)
+            .and_then(|outcome| match outcome {
+                PullOutcome::Applied(detail, _) => Ok(*detail),
+                PullOutcome::Interrupted(reason) => {
+                    Err(Error::ReadingFetch(format!("同步图片传输中断：{reason:?}")))
+                }
+            })
+    }
+
+    /// The boolean records a real mutation, not just a successful request.
+    pub fn save_pulled_with_outcome(
+        &self,
+        detail: &ReadingArticleDetail,
+        base: &str,
+        token: Option<&str>,
+    ) -> Result<PullOutcome> {
         let url = normalize_url(&detail.article.url)?;
         let base = base.trim().trim_end_matches('/');
+        let remote_has_body =
+            detail.article.word_count > 0 || !detail.content_html.trim().is_empty();
         if let Some(existing_id) = self.find_by_url(&url)? {
             let existing = self.get(&existing_id)?;
-            if existing.article.word_count > 0 || detail.article.word_count == 0 {
-                // The body is not being replaced, but the save time still has to
-                // converge. Both sync filters compare `added_at` for equality, so
-                // leaving the two sides different makes every round re-pull this
-                // article forever. Only the "local stub, remote body" branch used to
-                // reach the `min` below; the other three stalled here.
-                if detail.article.added_at < existing.article.added_at {
-                    self.heal_added_at(&existing_id, detail.article.added_at)?;
-                    return self.get(&existing_id);
-                }
-                return Ok(existing);
+            // added_at belongs to the receiving device once it has a record.
+            // A remote timestamp alone is not evidence of historical corruption.
+            if existing.article.word_count > 0
+                || !existing.content_html.trim().is_empty()
+                || !remote_has_body
+            {
+                return Ok(PullOutcome::Applied(Box::new(existing), false));
             }
             let image_dir = self.image_dir(&existing_id);
-            let content_html = localize_remote_images(
-                &detail.content_html,
-                base,
-                &detail.article.id,
-                &image_dir,
-                token,
-            );
-            let cover_file = remote_cover_file(detail, base, &image_dir, token);
-            // 本地时间比服务器旧（例如服务器 stub 是另一台设备后来补的）时保住
-            // 较早的保存时间；同步后两侧 added_at 收敛到同一个最早值。
-            let added_at = existing.article.added_at.min(detail.article.added_at);
-            let connection = self.connect()?;
-            connection.execute(
-                "UPDATE articles SET title = ?2, site_name = ?3, excerpt = ?4, byline = ?5,
-                        cover_file = ?6, content_html = ?7, markdown = ?8, word_count = ?9,
-                        reading_minutes = ?10, added_at = ?11, parse_status = 'ok', parse_error = '',
-                        parse_attempts = 0, parse_retry_at = NULL
-                 WHERE id = ?1",
-                params![
-                    existing_id,
-                    detail.article.title,
-                    detail.article.site_name,
-                    detail.article.excerpt,
-                    detail.article.byline,
-                    cover_file,
-                    content_html,
-                    detail.markdown,
-                    detail.article.word_count,
-                    detail.article.reading_minutes,
-                    added_at,
-                ],
-            )?;
-            drop(connection);
-            return self.get(&existing_id);
+            // Isolate filenames during the network wait. A local parser can
+            // finish concurrently and must never receive our remote image bytes.
+            let prefix = format!("pull-{}-", new_id());
+            let transfer = (|| {
+                let content_html = localize_remote_images_prefixed(
+                    &detail.content_html,
+                    base,
+                    &detail.article.id,
+                    &image_dir,
+                    token,
+                    &prefix,
+                )?;
+                let cover_file =
+                    remote_cover_file_prefixed(detail, base, &image_dir, token, &prefix)?;
+                Ok((content_html, cover_file))
+            })();
+            let (content_html, cover_file) = match transfer {
+                Ok(pair) => pair,
+                Err(reason) => {
+                    remove_pull_images(&image_dir, &prefix);
+                    return Ok(PullOutcome::Interrupted(reason));
+                }
+            };
+            let outcome =
+                (|| {
+                    let connection = self.connect()?;
+                    // The read above preceded potentially slow downloads; only
+                    // fill a row that is STILL bodyless at the moment of mutation.
+                    connection.execute(
+                    "UPDATE articles SET title = ?2, site_name = ?3, excerpt = ?4, byline = ?5,
+                            cover_file = ?6, content_html = ?7, markdown = ?8, word_count = ?9,
+                            reading_minutes = ?10, parse_status = 'ok', parse_error = '',
+                            parse_attempts = 0, parse_retry_at = NULL
+                     WHERE id = ?1 AND word_count = 0 AND trim(content_html) = ''",
+                    params![existing_id, detail.article.title, detail.article.site_name,
+                        detail.article.excerpt, detail.article.byline, cover_file, content_html,
+                        detail.markdown, detail.article.word_count, detail.article.reading_minutes],
+                ).map_err(Error::from)
+                })();
+            if !matches!(outcome, Ok(changed) if changed > 0) {
+                // Only remove files generated by this losing pull, never a
+                // local parser's images (which use a different filename stem).
+                remove_pull_images(&image_dir, &prefix);
+            }
+            let changed = outcome? != 0;
+            return Ok(PullOutcome::Applied(
+                Box::new(self.get(&existing_id)?),
+                changed,
+            ));
         }
 
         // Keep the server id when it is free: image references stay stable
@@ -1316,14 +1392,20 @@ impl ReadingStore {
             id = new_id();
         }
         let image_dir = self.image_dir(&id);
-        let content_html = localize_remote_images(
+        let content_html = match localize_remote_images(
             &detail.content_html,
             base,
             &detail.article.id,
             &image_dir,
             token,
-        );
-        let cover_file = remote_cover_file(detail, base, &image_dir, token);
+        ) {
+            Ok(html) => html,
+            Err(reason) => return Ok(PullOutcome::Interrupted(reason)),
+        };
+        let cover_file = match remote_cover_file(detail, base, &image_dir, token) {
+            Ok(cover) => cover,
+            Err(reason) => return Ok(PullOutcome::Interrupted(reason)),
+        };
         let has_body = detail.article.word_count > 0 || !detail.content_html.trim().is_empty();
         let parse_error = if has_body {
             String::new()
@@ -1336,8 +1418,8 @@ impl ReadingStore {
         // server could not (WeChat is sensitive to the network's region).
         let retry_at = if has_body { None } else { Some(now_ms()) };
         let connection = self.connect()?;
-        connection.execute(
-            "INSERT INTO articles (id, url, title, site_name, excerpt, byline, cover_file, content_html,
+        let changed = connection.execute(
+            "INSERT OR IGNORE INTO articles (id, url, title, site_name, excerpt, byline, cover_file, content_html,
                                    markdown, word_count, reading_minutes, added_at, last_opened_at,
                                    progress_percent, progress_anchor, read_at, saved_reason,
                                    focus_questions, revisit_condition, personal_notes, revisit_type,
@@ -1372,7 +1454,13 @@ impl ReadingStore {
             ],
         )?;
         drop(connection);
-        self.get(&id)
+        if changed != 0 {
+            return Ok(PullOutcome::Applied(Box::new(self.get(&id)?), true));
+        }
+        let existing = self
+            .find_by_url(&url)?
+            .ok_or_else(|| Error::ReadingFetch("同步拉取记录时发生标识冲突".into()))?;
+        Ok(PullOutcome::Applied(Box::new(self.get(&existing)?), false))
     }
 
     /// Links the article to a registered project (by registry ID). Idempotent.
@@ -5272,9 +5360,20 @@ fn localize_remote_images(
     server_id: &str,
     image_dir: &Path,
     token: Option<&str>,
-) -> String {
+) -> std::result::Result<String, PullInterruption> {
+    localize_remote_images_prefixed(content_html, base, server_id, image_dir, token, "")
+}
+
+fn localize_remote_images_prefixed(
+    content_html: &str,
+    base: &str,
+    server_id: &str,
+    image_dir: &Path,
+    token: Option<&str>,
+    prefix: &str,
+) -> std::result::Result<String, PullInterruption> {
     let Ok(pattern) = Regex::new(r#"src="images/([^"]+)""#) else {
-        return content_html.to_string();
+        return Ok(content_html.to_string());
     };
     let mut files: Vec<String> = Vec::new();
     for captures in pattern.captures_iter(content_html) {
@@ -5284,21 +5383,27 @@ fn localize_remote_images(
         }
     }
     if files.is_empty() {
-        return content_html.to_string();
+        return Ok(content_html.to_string());
     }
     let missing: Vec<String> = files
         .iter()
-        .filter(|file| !image_dir.join(file).exists())
+        .filter(|file| !image_dir.join(format!("{prefix}{file}")).exists())
         .cloned()
         .collect();
     if !missing.is_empty() {
         if let Some(client) = remote_image_client() {
-            download_remote_images(&client, base, server_id, image_dir, &missing, token);
+            download_remote_images(&client, base, server_id, image_dir, &missing, token, prefix)?;
         }
     }
     let mut result = content_html.to_string();
     for file in files {
-        if image_dir.join(&file).exists() {
+        if image_dir.join(format!("{prefix}{file}")).exists() {
+            if !prefix.is_empty() {
+                result = result.replace(
+                    &format!("src=\"images/{file}\""),
+                    &format!("src=\"images/{prefix}{file}\""),
+                );
+            }
             continue;
         }
         let remote = format!("{base}/images/{server_id}/{file}");
@@ -5307,7 +5412,7 @@ fn localize_remote_images(
             &format!("src=\"{remote}\""),
         );
     }
-    result
+    Ok(result)
 }
 
 /// The cover is served from the same directory as the body images.
@@ -5316,13 +5421,32 @@ fn remote_cover_file(
     base: &str,
     image_dir: &Path,
     token: Option<&str>,
-) -> Option<String> {
-    let file = Path::new(detail.article.cover_path.as_deref()?)
-        .file_name()?
-        .to_str()?
-        .to_string();
-    if !image_dir.join(&file).exists() {
-        let client = remote_image_client()?;
+) -> std::result::Result<Option<String>, PullInterruption> {
+    remote_cover_file_prefixed(detail, base, image_dir, token, "")
+}
+
+fn remote_cover_file_prefixed(
+    detail: &ReadingArticleDetail,
+    base: &str,
+    image_dir: &Path,
+    token: Option<&str>,
+    prefix: &str,
+) -> std::result::Result<Option<String>, PullInterruption> {
+    let Some(file) = detail
+        .article
+        .cover_path
+        .as_deref()
+        .and_then(|path| Path::new(path).file_name())
+        .and_then(|name| name.to_str())
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    let local_file = format!("{prefix}{file}");
+    if !image_dir.join(&local_file).exists() {
+        let Some(client) = remote_image_client() else {
+            return Ok(None);
+        };
         download_remote_images(
             &client,
             base,
@@ -5330,9 +5454,10 @@ fn remote_cover_file(
             image_dir,
             std::slice::from_ref(&file),
             token,
-        );
+            prefix,
+        )?;
     }
-    image_dir.join(&file).exists().then_some(file)
+    Ok(image_dir.join(&local_file).exists().then_some(local_file))
 }
 
 /// Images are a straight copy from our own server: a short timeout keeps a
@@ -5354,16 +5479,21 @@ fn download_remote_images(
     image_dir: &Path,
     files: &[String],
     token: Option<&str>,
-) {
+    prefix: &str,
+) -> std::result::Result<(), PullInterruption> {
     if files.is_empty() {
-        return;
+        return Ok(());
     }
+    let interrupted = Mutex::new(None);
     let _ = fs::create_dir_all(image_dir);
     let next = AtomicUsize::new(0);
     let workers = files.len().min(MAX_IMAGE_WORKERS);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
+                if interrupted.lock().unwrap().is_some() {
+                    return;
+                }
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some(file) = files.get(index) else {
                     return;
@@ -5377,21 +5507,87 @@ fn download_remote_images(
                         request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
                 }
                 let Ok(response) = request.send() else {
-                    continue;
+                    interrupted
+                        .lock()
+                        .unwrap()
+                        .get_or_insert(PullInterruption::Disconnected);
+                    return;
                 };
-                if !response.status().is_success() {
+                let status = response.status();
+                let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    let delay = response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| {
+                            value.parse::<u64>().ok().or_else(|| {
+                                chrono::DateTime::parse_from_rfc2822(value)
+                                    .ok()
+                                    .map(|when| {
+                                        (when.timestamp() - chrono::Utc::now().timestamp()).max(1)
+                                            as u64
+                                    })
+                            })
+                        })
+                        .unwrap_or(60)
+                        .clamp(1, 86400);
+                    Some(PullInterruption::RateLimited(delay))
+                } else if status == reqwest::StatusCode::UNAUTHORIZED
+                    || status == reqwest::StatusCode::FORBIDDEN
+                {
+                    Some(PullInterruption::AuthRejected)
+                } else if status.is_server_error() {
+                    Some(PullInterruption::Disconnected)
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    let mut current = interrupted.lock().unwrap();
+                    *current = Some(match (*current, reason) {
+                        (Some(PullInterruption::AuthRejected), _)
+                        | (_, PullInterruption::AuthRejected) => PullInterruption::AuthRejected,
+                        (
+                            Some(PullInterruption::RateLimited(old)),
+                            PullInterruption::RateLimited(new),
+                        ) => PullInterruption::RateLimited(old.max(new)),
+                        (Some(PullInterruption::RateLimited(old)), _) => {
+                            PullInterruption::RateLimited(old)
+                        }
+                        _ => reason,
+                    });
+                    return;
+                }
+                if !status.is_success() {
                     continue;
                 }
                 let Ok(bytes) = response.bytes() else {
-                    continue;
+                    interrupted
+                        .lock()
+                        .unwrap()
+                        .get_or_insert(PullInterruption::Disconnected);
+                    return;
                 };
                 if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
                     continue;
                 }
-                let _ = fs::write(image_dir.join(file), &bytes);
+                let _ = fs::write(image_dir.join(format!("{prefix}{file}")), &bytes);
             });
         }
     });
+    match interrupted.into_inner().unwrap() {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+fn remove_pull_images(image_dir: &Path, prefix: &str) {
+    if let Ok(entries) = fs::read_dir(image_dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 /// 图片下载专用客户端：直连被墙的 CDN（如 X 的 pbs.twimg.com）时，10 秒内
@@ -8164,6 +8360,99 @@ mod reading_context_tests {
     }
 
     #[test]
+    fn slow_pull_cannot_overwrite_a_local_parse_or_its_image() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        let (_d, store) = store();
+        let local = store
+            .add_failed_with("https://example.com/race", Some(2_000))
+            .unwrap();
+        let id = local.article.id.clone();
+        let mut remote = remote_detail(
+            "server-race",
+            &local.article.url,
+            r#"<p>旧远端正文</p><img src="images/1.jpg">"#,
+        );
+        remote.article.added_at = 1_000;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (started, in_download) = mpsc::channel();
+        let (release, continue_download) = mpsc::channel();
+        let image_server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            started.send(()).unwrap();
+            continue_download
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 10\r\nConnection: close\r\n\r\nremote-old").unwrap();
+        });
+        let worker_store = store.clone();
+        let pull = std::thread::spawn(move || {
+            worker_store
+                .save_pulled_with_outcome(&remote, &base, None)
+                .unwrap()
+        });
+        in_download.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The local parser has committed its body and image while the old
+        // remote transfer is still blocked. Use its real storage columns.
+        let image_dir = store.image_dir(&id);
+        fs::create_dir_all(&image_dir).unwrap();
+        fs::write(image_dir.join("1.jpg"), "local-new").unwrap();
+        store.connect().unwrap().execute(
+            r#"UPDATE articles SET title='本机新标题', content_html='<p>本机新正文</p><img src="images/1.jpg">', word_count=120, parse_status='ok', cover_file='1.jpg' WHERE id=?1"#,
+            params![id],
+        ).unwrap();
+        release.send(()).unwrap();
+        let PullOutcome::Applied(saved, changed) = pull.join().unwrap() else {
+            panic!("pull interrupted");
+        };
+        image_server.join().unwrap();
+        assert!(!changed);
+        assert_eq!(saved.article.added_at, 2_000);
+        assert_eq!(saved.article.title, "本机新标题");
+        assert!(saved.content_html.contains("本机新正文"));
+        assert_eq!(fs::read(image_dir.join("1.jpg")).unwrap(), b"local-new");
+        assert_eq!(
+            fs::read_dir(image_dir).unwrap().count(),
+            1,
+            "losing pull files cleaned"
+        );
+    }
+
+    #[test]
+    fn duplicate_sync_stub_preserves_initial_context_and_time() {
+        let (_d, store) = store();
+        let input = ReadingContextInput {
+            personal_notes: "本机新备注".into(),
+            ..Default::default()
+        };
+        let (first, created) = store
+            .add_sync_stub("https://example.com/idem", Some(2000), Some(input))
+            .unwrap();
+        assert!(created);
+        let (second, created) = store
+            .add_sync_stub(
+                "https://example.com/idem",
+                Some(1000),
+                Some(ReadingContextInput {
+                    personal_notes: "旧备注".into(),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert!(!created);
+        assert_eq!(second.article.id, first.article.id);
+        assert_eq!(second.article.added_at, 2000);
+        assert_eq!(second.context.personal_notes, "本机新备注");
+    }
+
+    #[test]
     fn failed_parses_back_off_and_stop_after_the_cap() {
         let (_d, store) = store();
         let detail = store.add_pending("https://example.com/broken").unwrap();
@@ -8219,19 +8508,41 @@ mod reading_context_tests {
     }
 
     #[test]
-    fn pulled_images_fall_back_to_the_server_url_when_the_copy_fails() {
+    fn pulled_images_use_remote_url_only_for_a_missing_individual_file() {
         let (_d, store) = store();
         let detail = remote_detail(
             "srv00003",
             "https://example.com/img2",
             r#"<p>带图正文</p><img src="images/1.jpg">"#,
         );
-        let saved = store
-            .save_pulled(&detail, "http://127.0.0.1:9", None)
-            .unwrap();
+        let base = serve_status("404 Not Found", b"", "text/plain");
+        let saved = store.save_pulled(&detail, &base, None).unwrap();
         assert!(saved
             .content_html
-            .contains(r#"src="http://127.0.0.1:9/images/srv00003/1.jpg""#));
+            .contains(&format!(r#"src="{base}/images/srv00003/1.jpg""#)));
+    }
+
+    #[test]
+    fn disconnected_image_transfer_preserves_the_pending_article() {
+        let (_d, store) = store();
+        let local = store
+            .add_failed_with("https://example.com/img3", Some(4000))
+            .unwrap();
+        let detail = remote_detail(
+            "srv00003",
+            &local.article.url,
+            r#"<p>带图正文</p><img src="images/1.jpg">"#,
+        );
+        let result = store
+            .save_pulled_with_outcome(&detail, "http://127.0.0.1:9", None)
+            .unwrap();
+        assert!(matches!(
+            result,
+            PullOutcome::Interrupted(PullInterruption::Disconnected)
+        ));
+        let saved = store.get(&local.article.id).unwrap();
+        assert!(saved.content_html.is_empty());
+        assert_eq!(saved.article.added_at, 4000);
     }
 
     #[test]
@@ -8381,6 +8692,14 @@ mod reading_context_tests {
 
     /// Minimal one-shot-per-connection HTTP server; returns its base URL.
     fn serve_once(body: &'static [u8], content_type: &'static str) -> String {
+        serve_status("200 OK", body, content_type)
+    }
+
+    fn serve_status(
+        status: &'static str,
+        body: &'static [u8],
+        content_type: &'static str,
+    ) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -8390,7 +8709,7 @@ mod reading_context_tests {
                 let mut buffer = [0u8; 1024];
                 let _ = stream.read(&mut buffer);
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(header.as_bytes());
