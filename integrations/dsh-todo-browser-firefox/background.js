@@ -22,8 +22,23 @@
     var busy = Promise.resolve();
     api.runtime.onMessage.addListener(function (msg, sender) {
       if (!msg || msg.channel !== CHANNEL || msg.type !== "open-session" || !senderAllowed(sender)) return;
-      var reply = function () { if (!validUrl(msg.url)) return {channel:CHANNEL,requestId:msg.requestId,type:"open-session-result",ok:false,error:"invalid url"}; if (msg.expiresAt && Date.now() > msg.expiresAt) return {channel:CHANNEL,requestId:msg.requestId,type:"open-session-result",ok:false,error:"expired"}; var target=new URL(msg.url); return api.tabs.query({}).then(function(tabs){var hit=choose(tabs,target); if(hit) return api.tabs.update(hit.id,{url:msg.url,active:true}).then(function(){return api.windows.update(hit.windowId,{focused:true});}).then(function(){return {channel:CHANNEL,requestId:msg.requestId,type:"open-session-result",ok:true,action:"reused"};}); return api.tabs.create({url:msg.url,active:true}).then(function(t){return api.windows.update(t.windowId,{focused:true});}).then(function(){return {channel:CHANNEL,requestId:msg.requestId,type:"open-session-result",ok:true,action:"created"};}); }); };
-      busy = busy.then(reply, reply); return busy.then(function (r) { return r; });
+      var result = (ok, detail) => Object.assign({channel: CHANNEL, type: "open-session-result", requestId: msg.requestId, ok: ok}, detail);
+      var expired = () => !Number.isFinite(msg.expiresAt) || Date.now() >= msg.expiresAt;
+      var open = async function () {
+        if (!validUrl(msg.url)) return result(false, {error: "invalid url"});
+        if (expired()) return result(false, {error: "expired"});
+        var tabs = await api.tabs.query({});
+        if (expired()) return result(false, {error: "expired"});
+        var hit = choose(tabs, new URL(msg.url));
+        var tab = hit
+          ? await api.tabs.update(hit.id, {url: msg.url, active: true})
+          : await api.tabs.create({url: msg.url, active: true});
+        // Navigation has already happened. Focus failure is not a reason to open a second tab.
+        if (!expired()) api.windows.update(tab.windowId, {focused: true}).catch(function () {});
+        return result(true, {action: hit ? "reused" : "created"});
+      };
+      busy = busy.then(open, open);
+      return busy;
     });
   }
   root.DSHFirefox = { validUrl: validUrl, senderAllowed: senderAllowed, choose: choose, install: install };
