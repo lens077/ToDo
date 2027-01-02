@@ -691,6 +691,8 @@ fn windows_start_command_line(url: &str) -> String {
     format!("/C start \"\" \"{}\"", url.replace('"', "%22"))
 }
 
+// Android opens URLs through the Tauri opener/Intent path, not desktop process commands.
+#[cfg(any(not(target_os = "android"), test))]
 pub(crate) fn open_web_url(url: &str) -> Result<(), String> {
     parse_web_url(url)?;
     // Windows 上 `cmd /C start` 会重新解析命令行：URL 里的 `&` 被当成命令
