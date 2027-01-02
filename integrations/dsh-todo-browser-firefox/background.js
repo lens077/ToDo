@@ -1,10 +1,16 @@
 /* Firefox MV2 background; pure helpers are exported for node tests. */
 (function (root) {
   var CHANNEL = "todo-dsh-firefox-v1";
+  // The host bridge emits its actual web port; 3080 remains its no-host fallback.
+  // This list authorizes only destinations, never new senders.
+  var destinationOrigins = new Set([
+    "http://127.0.0.1:3080", "http://localhost:3080",
+    "http://127.0.0.1:3081", "http://localhost:3081"
+  ]);
   function validUrl(raw) {
     try {
       var u = new URL(raw);
-      if ((u.origin !== "http://127.0.0.1:3080" && u.origin !== "http://localhost:3080") || u.pathname !== "/" || u.hash || u.searchParams.size !== 1 || !u.searchParams.has("session")) return false;
+      if (!destinationOrigins.has(u.origin) || u.username || u.password || u.pathname !== "/" || u.hash || u.searchParams.size !== 1 || !u.searchParams.has("session")) return false;
       var s = u.searchParams.get("session");
       return !!s && /^[A-Za-z0-9_-]+$/.test(s) && new TextEncoder().encode(s).length <= 128;
     } catch (_) { return false; }

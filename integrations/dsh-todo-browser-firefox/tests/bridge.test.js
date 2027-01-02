@@ -8,9 +8,9 @@ const origin = 'http://localhost:1420';
 const request = {channel:'todo-dsh-firefox-v1',type:'open-session',requestId:'fixture',url:'http://localhost:3080/?session=fixture',expiresAt:2500};
 const load = (file, context) => vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'), context);
 
-function bridge({tabExists=true, failQuery=false, failFocus=false} = {}) {
+function bridge({tabExists=true, failQuery=false, failFocus=false, existingTabs} = {}) {
   let now=1000, onPage, onRuntime, releaseQuery;
-  const navigation=[], messages=[];
+  const navigation=[], selected=[], messages=[];
   const window={
     location:{origin},
     addEventListener(type, fn){ if(type==='message') onPage=fn; },
@@ -23,17 +23,17 @@ function bridge({tabExists=true, failQuery=false, failFocus=false} = {}) {
       sendMessage(m){return onRuntime(m,{tab:{id:9},frameId:0,url:origin});},
     },
     tabs:{
-      query(){return new Promise((resolve,reject)=>{releaseQuery=()=>failQuery?reject(new Error('offline')):resolve(tabExists?[{id:3,windowId:7,url:'http://localhost:3080/'}]:[]);});},
-      async update(){navigation.push('reused');return {windowId:7};},
+      query(){return new Promise((resolve,reject)=>{releaseQuery=()=>failQuery?reject(new Error('offline')):resolve(existingTabs ?? (tabExists?[{id:3,windowId:7,url:'http://localhost:3080/'}]:[]));});},
+      async update(id){navigation.push('reused');selected.push(id);return {windowId:7};},
       async create(){navigation.push('created');return {windowId:7};},
     },
     windows:{async update(){if(failFocus) throw new Error('focus failed');}},
   };
   load('background.js',{browser,URL,TextEncoder,Date});
   load('content.js',{browser,window,Date});
-  return {navigation,messages,async open({nowBeforeSend=1000,nowAfterQuery=1100}={}){
+  return {navigation,selected,messages,async open({nowBeforeSend=1000,nowAfterQuery=1100,url=request.url}={}){
     now=nowBeforeSend;
-    onPage({source:window,origin,data:request});
+    onPage({source:window,origin,data:{...request,url}});
     await new Promise(setImmediate);
     now=nowAfterQuery; if(releaseQuery) releaseQuery();
     await new Promise(setImmediate);
@@ -60,4 +60,19 @@ test('a rejected runtime operation still replies so the page can fall back',asyn
 test('losing window focus does not turn navigation success into a fallback', async () => {
   const b=bridge({failFocus:true});await b.open();
   assert.deepEqual(b.navigation,['reused']);assert.equal(b.messages[0]?.ok,true);
+});
+
+test('the active 3081 deep link reuses only its own origin, not the old 3080 tab',async()=>{
+  for (const host of ['127.0.0.1','localhost']) {
+    const base='http://'+host;
+    const b=bridge({existingTabs:[{id:3,windowId:7,url:base+':3080/',active:true},{id:4,windowId:7,url:base+':3081/'}]});
+    await b.open({url:base+':3081/?session=fixture'});
+    assert.deepEqual(b.selected,[4]);assert.equal(b.messages[0]?.ok,true);
+  }
+});
+test('unlisted destination ports and non-loopback origins are not forwarded', async()=>{
+  for(const url of ['http://localhost:3082/?session=fixture','http://example.invalid:3081/?session=fixture']) {
+    const b=bridge();await b.open({url});
+    assert.deepEqual(b.navigation,[]);assert.equal(b.messages[0]?.ok,false);
+  }
 });
